@@ -15,7 +15,9 @@ import re
 from datetime import datetime, timezone
 
 from sellbird.brain import Brain
-from sellbird.config import EmailRulesError, SellbirdConfig, compliance_of, load_email_rules
+from sellbird.config import (
+    EmailRulesError, SellbirdConfig, compliance_of, load_email_rules, min_write_score,
+)
 from sellbird.email_style import (
     BREAKUP_MAX_WORDS, FIRST_EMAIL_MAX_WORDS, FOLLOW_UP_MAX_WORDS,
     style_problems, tidy, with_sign_off,
@@ -371,11 +373,7 @@ class Writer:
 
     def _min_write_score(self) -> int:
         """channels.email.min_write_score, or 0 when the config has none."""
-        email = getattr(getattr(self.config, "channels", None), "email", None)
-        try:
-            return max(0, int(getattr(email, "min_write_score", 0) or 0))
-        except (TypeError, ValueError):
-            return 0
+        return min_write_score(self.config)
 
     def _require_tip(self) -> bool:
         """writer.require_tip, or False when the config has none."""

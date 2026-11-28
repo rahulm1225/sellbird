@@ -3142,15 +3142,18 @@ class StateManager:
                         return True
         return False
 
-    async def count_writable_prospects(self) -> int:
-        """New prospects the Writer can draft for (a deliverable email)."""
+    async def count_writable_prospects(self, min_score: int = 0) -> int:
+        """New prospects the Writer can draft for (a deliverable email, and a
+        score at or above ``min_score``, channels.email.min_write_score)."""
         marks = ",".join("?" for _ in WRITABLE_EMAIL_STATUSES)
+        scored = " AND COALESCE(p.score, 0) >= ?" if min_score > 0 else ""
+        params = (*WRITABLE_EMAIL_STATUSES, *((min_score,) if min_score > 0 else ()))
         async with self._connect() as db:
             async with db.execute(
                 f"""SELECT COUNT(*) FROM prospects p
                     WHERE status = 'new' AND email != ''
-                      AND email_status IN ({marks}) AND NOT {_company_answered('p')}""",
-                WRITABLE_EMAIL_STATUSES,
+                      AND email_status IN ({marks}) AND NOT {_company_answered('p')}{scored}""",
+                params,
             ) as cursor:
                 return (await cursor.fetchone())[0]
 
@@ -3607,7 +3610,7 @@ class StateManager:
 
     # ── Summary for Decision Making ──
 
-    async def get_state_summary(self) -> dict:
+    async def get_state_summary(self, min_score: int = 0) -> dict:
         prospect_counts = await self.count_prospects_by_status()
         today = date.today().isoformat()
         async with self._connect() as db:
@@ -3639,8 +3642,9 @@ class StateManager:
             "prospects": prospect_counts,
             # The 'new' prospects the Writer can act on. A guessed or invalid
             # address stays 'new' forever, so deciding from the raw count
-            # would keep choosing write_campaign with nothing to write.
-            "writable_prospects": await self.count_writable_prospects(),
+            # would keep choosing write_campaign with nothing to write. The
+            # same goes for one scored below channels.email.min_write_score.
+            "writable_prospects": await self.count_writable_prospects(min_score),
             # Unusable ones found in the last day: the heartbeat pauses
             # prospecting for the day when these alone fill the backlog.
             "recent_unusable_prospects": await self.count_recent_unusable_prospects(),

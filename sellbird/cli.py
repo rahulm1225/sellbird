@@ -224,7 +224,12 @@ def cmd_status(args):
     async def _status():
         state = StateManager()
         await state.init_db()
-        summary = await state.get_state_summary()
+        from sellbird.config import load_config, min_write_score
+        try:
+            min_score = min_write_score(load_config())
+        except Exception:
+            min_score = 0
+        summary = await state.get_state_summary(min_score=min_score)
 
         print("\n  Sellbird Pipeline Status")
         print("  " + "=" * 40)
@@ -233,7 +238,8 @@ def cmd_status(args):
         detail = ", ".join(f"{status} {n}" for status, n in sorted(by_status.items()) if n)
         print(f"  Prospects:            {total}" + (f" ({detail})" if detail else ""))
         print(f"  Ready to write for:   {summary.get('writable_prospects', 0)} "
-              "(new, with a verified or catch-all email)")
+              "(new, with a verified or catch-all email"
+              + (f", scored {min_score} or more)" if min_score else ")"))
         write_failed = (summary.get("prospects") or {}).get("write_failed", 0)
         if write_failed:
             print(f"  Couldn't write for:   {write_failed} (the model's drafts kept coming back "

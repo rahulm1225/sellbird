@@ -743,6 +743,10 @@ class Scout:
             except Exception as e:
                 logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
 
+            # Scored like every other strategy's contacts: unscored, they
+            # sat at 0 below any channels.email.min_write_score for good.
+            if contacts:
+                contacts = await self._score_contacts(contacts)
             for prospect in contacts:
                 await self.state.add_prospect(prospect)
                 count += 1
