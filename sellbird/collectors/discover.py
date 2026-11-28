@@ -389,6 +389,7 @@ class DiscoveryQuery:
     depth: int = 30                  # SERP depth; ignored by listings providers
     limit: int = 100                 # max records to take from one query
     preset: str = ""                 # PRESETS key that built it, if any
+    industry: str = ""               # the icp.industries entry it searches for
 
     def keyword(self) -> str:
         return f"{self.term} {self.location}".strip()
@@ -1665,13 +1666,19 @@ def build_queries(config, cities: list[str] | None = None,
     icp = config.icp
     terms = list(icp.industries) or [config.product.name]
     spec = PRESETS.get(preset) if preset else None
+    # What each search term looks for. A preset wraps the industry in search
+    # operators; a company it finds belongs to the industry, not to the query
+    # ("software engineer" careers Software -site:greenhouse.io ...).
+    industry_of: dict[str, str] = {}
     if spec:
         templates = preset_templates(spec)
         since = (date.today() - timedelta(days=FUNDING_LOOKBACK_DAYS)).isoformat()
         from sellbird.collectors.ats import role_keywords
         roles = role_keywords(icp) if any("{role}" in tpl for tpl in templates) else [""]
-        terms = [tpl.format(industry=t, role=r, since=since)
+        built = [(tpl.format(industry=t, role=r, since=since), t)
                  for r in roles for t in terms for tpl in templates]
+        industry_of = {term: t for term, t in reversed(built)}
+        terms = [term for term, _ in built]
         places = cities if cities is not None else ([""] if not spec["local"] else list(icp.geography) or [""])
     else:
         # "roofing contractor" is one way to search for a roofer. Each
@@ -1685,7 +1692,8 @@ def build_queries(config, cities: list[str] | None = None,
 
     return [
         DiscoveryQuery(term=term, location=place, depth=depth, limit=limit,
-                       coordinate=coords.get(place, ""), preset=preset if spec else "")
+                       coordinate=coords.get(place, ""), preset=preset if spec else "",
+                       industry=industry_of.get(term, ""))
         for term in terms
         for place in places
     ]
@@ -1922,7 +1930,7 @@ async def _upsert(state, biz: Business, query: DiscoveryQuery) -> tuple[str, boo
         domain=biz.domain,
         website=biz.website,
         phone=biz.phone,
-        industry=biz.category or query.term,
+        industry=biz.category or query.industry or query.term,
         location=biz.location or query.location,
         source=f"discover:{biz.provider}",
         source_url=biz.source_url,

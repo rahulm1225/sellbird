@@ -452,6 +452,28 @@ async def test_a_careers_subdomain_hit_is_recorded_as_the_company(state, monkeyp
     assert await state.get_company_by_domain("careers.acme.com") is None
 
 
+
+def test_each_preset_query_knows_the_industry_it_searches_for():
+    queries = build_queries(_config(industries=("fintech", "dev tools")), preset="hiring")
+    assert sorted({q.industry for q in queries}) == ["dev tools", "fintech"]
+    assert all(q.industry in q.term for q in queries)
+    # Without a preset the term is the industry, as before.
+    assert {q.industry for q in build_queries(_config())} == {""}
+
+
+@pytest.mark.asyncio
+async def test_a_preset_hit_is_filed_under_the_industry_not_the_search_text(state, monkeypatch):
+    from sellbird.collectors import discover as D
+    monkeypatch.setitem(D.PROVIDERS, "fake", _OneHit("acme.com"))
+    monkeypatch.setattr("sellbird.config.load_env", lambda: SimpleNamespace(model_dump=lambda: {}),
+                        raising=False)
+    await seed_signal_catalog(state)
+    await state.set_signal_status("FOUND_IN_SERP", "confirmed")
+    q = build_queries(_config(industries=("dev tools",)), preset="hiring")[0]
+    report = await run_discovery(state, _config(), "fake", [q])
+    assert report.new_companies == 1, report.errors
+    assert (await state.get_company_by_domain("acme.com")).industry == "dev tools"
+
 def test_a_hiring_preset_hit_is_not_itself_a_hiring_signal():
     q = DiscoveryQuery(term="x", preset="hiring")
     biz = Business(name="Acme", domain="acme.com", provider="fake")
