@@ -2920,6 +2920,15 @@ class StateManager:
             )
             await db.commit()
 
+    async def set_company_description(self, company_id: str, description: str):
+        """Set a company's description (what it says about itself)."""
+        async with self._connect() as db:
+            await db.execute(
+                "UPDATE companies SET description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (description, company_id),
+            )
+            await db.commit()
+
     async def rename_company(self, company_id: str, name: str):
         """Set a company's name, and the copy each of its prospects carries."""
         async with self._connect() as db:

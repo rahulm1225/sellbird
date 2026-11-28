@@ -1255,12 +1255,16 @@ class Scout:
             c.score = self._heuristic_score(c)
 
         contact_summaries = []
+        about = await self._company_descriptions(contacts)
         for i, c in enumerate(contacts):
-            contact_summaries.append(
+            line = (
                 f"{i+1}. {c.full_name()} — {c.title} at {c.company} "
                 f"({c.industry}). Email: {c.email or 'none'}. "
                 f"Seniority: {c.seniority or 'unknown'}."
             )
+            if about.get(c.company_id):
+                line += f" Company, in its own words: {about[c.company_id]}"
+            contact_summaries.append(line)
 
         prompt = f"""You are analyzing a batch of sales prospects that have already been found and verified.
 Your job is to score each one (1-100) based on how well they match the ICP, and add a short personalization note.
@@ -1277,6 +1281,9 @@ Here are the prospects to score, as found on the web:
 
 Return a JSON array with one object per prospect, in the same order:
 [{{"index": 1, "score": 75, "personalization": "Short angle for outreach"}}, ...]
+
+Judge company size from the company's own words where a prospect has them
+(offices, countries, headcount, revenue, a stock listing), not from the name.
 
 Score criteria:
 - 80-100: Perfect ICP match, right title, right industry, right company size
@@ -1318,6 +1325,24 @@ Respond ONLY with the JSON array."""
         contacts = [c for c in contacts if c.score >= 30]
         contacts.sort(key=lambda c: c.score, reverse=True)
         return contacts
+
+    async def _company_descriptions(self, contacts: list[Prospect]) -> dict[str, str]:
+        """company_id -> what the company says about itself (its description,
+        with the size facts profiling found), for the contacts that have one."""
+        out: dict[str, str] = {}
+        get_company = getattr(self.state, "get_company", None)
+        if get_company is None:
+            return out
+        for company_id in {c.company_id for c in contacts if c.company_id}:
+            try:
+                company = await get_company(company_id)
+            except Exception as e:
+                logger.debug(f"get_company failed for {company_id}: {e}")
+                continue
+            text = (getattr(company, "description", "") or "").strip() if company else ""
+            if text:
+                out[company_id] = text[:400]
+        return out
 
     def _heuristic_score(self, contact: Prospect) -> int:
         """Deterministic ICP fit score used as a fallback / baseline."""

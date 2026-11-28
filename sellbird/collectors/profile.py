@@ -328,6 +328,57 @@ def _text(html: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", _strip_code(html)))
 
 
+# ── What a company says about its own size, for the Scout's fit score ──
+# Scoring sees a person's title and a company name. A name says nothing about
+# size, so a firm with dozens of offices and a ten-person boutique scored alike. These are
+# the size facts a company states about itself on its homepage or About page.
+_META_DESCRIPTION = (
+    re.compile(r'<meta[^>]+(?:name|property)=["\'](?:og:)?description["\'][^>]*content=["\']([^"\']{20,400})', re.I),
+    re.compile(r'<meta[^>]+content=["\']([^"\']{20,400})["\'][^>]*(?:name|property)=["\'](?:og:)?description', re.I),
+)
+_NUM = r"\d[\d,.]*\s*(?:\+|k\b|K\b)?"
+_SIZE_CLUES = (
+    re.compile(rf"{_NUM}\s*(?:\+\s*)?(?:offices|locations|branches)\b", re.I),
+    re.compile(rf"{_NUM}\s*(?:\+\s*)?countries\b", re.I),
+    re.compile(rf"{_NUM}\s*(?:\+\s*)?(?:employees|people|staff|team members|engineers|developers|"
+               rf"consultants|recruiters|professionals|experts)\b", re.I),
+    re.compile(r"[$€£]\s?\d[\d,.]*\s*(?:million|billion|bn|m|b)\b(?:\s+(?:in\s+)?revenue)?", re.I),
+    re.compile(r"\b(?:founded|established|since)\s+(?:in\s+)?(?:19|20)\d\d\b", re.I),
+    re.compile(r"\b(?:NYSE|NASDAQ|LSE|FTSE\s*\d+|Fortune\s*\d+|publicly\s+(?:listed|traded))\b", re.I),
+)
+BLURB_MAX = 400
+
+
+def company_blurb(*pages: str) -> str:
+    """The company's own one-line description, then the size facts it states
+    about itself ("25+ offices", "18+ countries", "$120 million", "founded in
+    2009"), from its homepage and About page. "" when there is nothing."""
+    description = ""
+    for html in pages:
+        for pattern in _META_DESCRIPTION:
+            m = pattern.search(html or "")
+            if m:
+                description = re.sub(r"\s+", " ", html_unescape(m.group(1))).strip()
+                break
+        if description:
+            break
+    clues: list[str] = []
+    seen: set[str] = set()
+    for html in pages:
+        text = html_unescape(_text(html or ""))
+        for pattern in _SIZE_CLUES:
+            for m in pattern.finditer(text):
+                clue = re.sub(r"\s+", " ", m.group(0)).strip(" ,.")
+                key = clue.lower()
+                if key not in seen and len(clues) < 8:
+                    seen.add(key)
+                    clues.append(clue)
+    parts = [description] if description else []
+    if clues:
+        parts.append("Size facts on its site: " + "; ".join(clues))
+    return " | ".join(parts)[:BLURB_MAX]
+
+
 # ── YC_BACKED: what a company says about itself on its own site ──
 # Never read from ycombinator.com or YC's other sites, whose terms forbid
 # scraping and collecting founders' contacts. What counts is the company's
@@ -856,6 +907,8 @@ class ProfileCollector:
         self.role_keywords = list(role_keywords or [])
         self._client: httpx.AsyncClient | None = None
         self.site_names: dict[str, str] = {}
+        # company_blurb per company, saved as its description after profiling.
+        self.blurbs: dict[str, str] = {}
         # Hosts that answered with a bot challenge (SiteGround's 202,
         # Cloudflare's "Just a moment...") rather than a page.
         self.challenged: set[str] = set()
@@ -1304,6 +1357,10 @@ class ProfileCollector:
                         add("DECISION_MAKER_TITLE",
                             text=f"{label} — {person['title']}", url=turl)
 
+        # Size facts for the fit score, from pages already fetched above.
+        blurb = company_blurb(home, *(html for _, html in about_page))
+        if blurb:
+            self.__dict__.setdefault("blurbs", {})[company_id] = blurb
         return obs
 
     async def _improve_name(self, company: dict, domain: str):
@@ -1322,6 +1379,21 @@ class ProfileCollector:
             logger.info(f"profile: {domain} named '{better}' (was '{current}')")
         except Exception as e:
             logger.debug(f"rename_company failed for {domain}: {e}")
+
+    async def _save_blurb(self, company: dict):
+        """Keep what the company says about itself as its description, unless
+        something else (a provider, the user) already wrote one."""
+        blurb = self.__dict__.get("blurbs", {}).pop(company["id"], "")
+        if not blurb:
+            return
+        try:
+            # The queue's rows don't carry the description: read it fresh.
+            current = await self.state.get_company(company["id"])
+            if current is not None and (getattr(current, "description", "") or "").strip():
+                return
+            await self.state.set_company_description(company["id"], blurb)
+        except Exception as e:
+            logger.debug(f"set_company_description failed for {company.get('domain')}: {e}")
 
     async def _mark_checked(self, company_id: str):
         try:
@@ -1351,6 +1423,7 @@ class ProfileCollector:
             # forever instead of rotating through the rest of the backlog.
             await self._mark_checked(company["id"])
             await self._improve_name(company, domain)
+            await self._save_blurb(company)
             if obs:
                 total += await self.state.add_observations(obs, run_id=run_id)
                 logger.info(f"profile: {domain} → {len(obs)} observation(s)")
