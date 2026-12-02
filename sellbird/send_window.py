@@ -580,6 +580,31 @@ def icp_country(config) -> str:
     return found.pop() if len(found) == 1 else ""
 
 
+def target_countries(config) -> set[str]:
+    """The countries ``icp.geography`` certainly names ("United Kingdom" ->
+    GB, "Dublin, Ireland" -> IE). Entries that name no one country
+    ("Europe") add nothing; with none at all there is no country check."""
+    icp = getattr(config, "icp", None)
+    coords = getattr(icp, "geo_coordinates", None) or {}
+    found = set()
+    for place in getattr(icp, "geography", None) or []:
+        country, certain = country_for(str(place), coords.get(place, ""))
+        if certain and country:
+            found.add(country)
+    return found
+
+
+def outside_targets(config, location: str) -> str:
+    """The country ``location`` certainly puts a company in, when that isn't
+    one of ``target_countries``; "" when it's a target, unknown or uncertain,
+    so a company is never ruled out on a guess."""
+    targets = target_countries(config)
+    if not targets or not (location or "").strip():
+        return ""
+    country, certain = country_for(location)
+    return country if certain and country and country not in targets else ""
+
+
 async def _place(state, prospect) -> tuple[str, str]:
     """The company's location and the "lat,lon" discovery cached for it."""
     location = ""

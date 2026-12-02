@@ -241,6 +241,25 @@ class Scout:
             logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
         return True
 
+    async def _skip_out_of_area(self, company: dict, domain: str) -> bool:
+        """True when the company is certainly based outside icp.geography's
+        countries: no one there is looked up, scored or verified. Marked
+        checked so the rotation moves on."""
+        from sellbird.send_window import outside_targets
+        location = company.get("location")
+        if location is None and company.get("id") and hasattr(self.state, "get_company"):
+            found = await self.state.get_company(company["id"])
+            location = getattr(found, "location", "") if found else ""
+        country = outside_targets(self.config, location or "")
+        if not country:
+            return False
+        logger.info(f"Scout: {domain} is based in {country}, outside icp.geography; skipping.")
+        try:
+            await self.state.mark_prospects_checked(company["id"])
+        except Exception as e:
+            logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
+        return True
+
     # ── Prospect dedup helpers ──
 
     def _prospect_key(self, prospect: Prospect) -> str:
@@ -725,6 +744,8 @@ class Scout:
                 continue
 
             if await self._skip_listed_company(company, domain):
+                continue
+            if await self._skip_out_of_area(company, domain):
                 continue
 
             contacts = await self._contacts_from_company(
@@ -1270,6 +1291,7 @@ class Scout:
 Your job is to score each one (1-100) based on how well they match the ICP, and add a short personalization note.
 
 Our product: {self.config.product.description}
+Target countries: {', '.join(getattr(self.config.icp, "geography", None) or []) or "any"}
 Target industries: {', '.join(self.config.icp.industries)}
 Target titles: {', '.join(self.config.icp.titles)}
 Target company size: {self.config.icp.company_size}
@@ -1284,6 +1306,8 @@ Return a JSON array with one object per prospect, in the same order:
 
 Judge company size from the company's own words where a prospect has them
 (offices, countries, headcount, revenue, a stock listing), not from the name.
+A company clearly based outside the target countries (its own address, legal
+form, country domain or language) scores 1-15.
 
 Score criteria:
 - 80-100: Perfect ICP match, right title, right industry, right company size

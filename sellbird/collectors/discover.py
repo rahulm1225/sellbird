@@ -1931,7 +1931,14 @@ async def _upsert(state, biz: Business, query: DiscoveryQuery) -> tuple[str, boo
         website=biz.website,
         phone=biz.phone,
         industry=biz.category or query.industry or query.term,
-        location=biz.location or query.location,
+        # A local search ("roofer in Denver") finds businesses in that city. A
+        # non-local preset run from a city (startups, hiring) finds companies
+        # anywhere: the search city says nothing about where they are, and
+        # stored as their location it would set their send hours and put a
+        # city they're not in into an email.
+        location=biz.location or (
+            "" if query.preset and not PRESETS.get(query.preset, {}).get("local", True)
+            else query.location),
         source=f"discover:{biz.provider}",
         source_url=biz.source_url,
         external_id=biz.external_id,

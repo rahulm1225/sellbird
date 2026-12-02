@@ -33,6 +33,8 @@ from sellbird.untrusted import UNTRUSTED_RULE, fence
 
 # A prospect with nothing to build a tip on (writer.require_tip) is parked here.
 NO_TIP_STATUS = "no_tip"
+# A company based outside icp.geography's countries: parked, never written for.
+OUT_OF_AREA_STATUS = "out_of_area"
 
 logger = logging.getLogger("sellbird.writer")
 
@@ -272,6 +274,14 @@ class Writer:
             )
             return
 
+        # A company based in a country icp.geography doesn't name (Germany,
+        # where B2B cold email needs consent; a market not chosen) is parked
+        # as out_of_area rather than left 'new', which would make the
+        # heartbeat choose to write for it every cycle.
+        prospects_with_email = await self._park_out_of_area(prospects_with_email)
+        if not prospects_with_email:
+            return
+
         # channels.email.min_write_score: a prospect scored below it stays
         # 'new' and is never written for. 0 (the default) keeps everyone.
         min_score = self._min_write_score()
@@ -370,6 +380,26 @@ class Writer:
                 f"Writer: Campaign '{batch_name}' created with "
                 f"{len(sequence)} emails for {len(prospects)} prospects."
             )
+
+    async def _park_out_of_area(self, prospects: list) -> list:
+        """``prospects`` without those whose company is certainly based
+        outside icp.geography's countries; those are marked out_of_area."""
+        from sellbird.send_window import outside_targets, target_countries
+        if not target_countries(self.config):
+            return prospects
+        kept, parked = [], []
+        for p in prospects:
+            company = await self.state.get_company(p.company_id) if p.company_id else None
+            country = outside_targets(self.config, getattr(company, "location", "") or "")
+            if country:
+                await self.state.update_prospect_status(p.id, OUT_OF_AREA_STATUS)
+                parked.append(f"{p.company} ({country})")
+            else:
+                kept.append(p)
+        if parked:
+            logger.info(f"Writer: Not writing for {len(parked)} prospect(s) based outside "
+                        f"icp.geography; marked {OUT_OF_AREA_STATUS}: {', '.join(parked)}.")
+        return kept
 
     def _min_write_score(self) -> int:
         """channels.email.min_write_score, or 0 when the config has none."""

@@ -2920,6 +2920,15 @@ class StateManager:
             )
             await db.commit()
 
+    async def set_company_location(self, company_id: str, location: str):
+        """Set where a company is based (its own site says so)."""
+        async with self._connect() as db:
+            await db.execute(
+                "UPDATE companies SET location = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (location, company_id),
+            )
+            await db.commit()
+
     async def set_company_description(self, company_id: str, description: str):
         """Set a company's description (what it says about itself)."""
         async with self._connect() as db:
