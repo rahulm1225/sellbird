@@ -8,12 +8,13 @@ counting. Responses are cached in-memory to stay polite.
 """
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
 import subprocess
 import sys
 import time
-from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -47,11 +48,30 @@ def _token_from_json_blob(blob: str) -> Optional[str]:
     return None
 
 
-def get_oauth_token() -> Optional[str]:
-    """Find the Claude Code OAuth access token on this machine.
+def keychain_service() -> str:
+    """The keychain item holding the login Sellbird's own ``claude -p`` uses.
 
-    Tries the credentials file (Linux / CLAUDE_CONFIG_DIR overrides),
-    then the macOS keychain. Returns None when not logged in.
+    Claude Code keys its macOS credentials by config dir: the default
+    ~/.claude login lives under "Claude Code-credentials", and a
+    CLAUDE_CONFIG_DIR login under that name plus "-" and the first 8 hex
+    digits of the SHA-256 of the CLAUDE_CONFIG_DIR value.
+    """
+    override = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    if not override:
+        return KEYCHAIN_SERVICE
+    digest = hashlib.sha256(override.encode("utf-8")).hexdigest()[:8]
+    return f"{KEYCHAIN_SERVICE}-{digest}"
+
+
+def get_oauth_token() -> Optional[str]:
+    """Find the OAuth access token of the Claude login Sellbird runs on.
+
+    Only that one login: with several accounts on one machine (say VS Code
+    on one, Sellbird's terminal on another via CLAUDE_CONFIG_DIR), reading
+    any other would gauge the wrong account's quota. Tries the config
+    dir's credentials file (Linux, or a file-based login), then its macOS
+    keychain item. Returns None when not logged in, and callers fall back
+    to Sellbird's own call counting.
     """
     creds_file = claude_config_dir() / ".credentials.json"
     try:
@@ -62,59 +82,20 @@ def get_oauth_token() -> Optional[str]:
     except OSError as e:
         logger.debug(f"Could not read {creds_file}: {e}")
 
-    # Default config dir fallback, in case CLAUDE_CONFIG_DIR points elsewhere
-    default_creds = Path.home() / ".claude" / ".credentials.json"
-    if default_creds != creds_file:
-        try:
-            if default_creds.is_file():
-                token = _token_from_json_blob(default_creds.read_text(encoding="utf-8"))
-                if token:
-                    return token
-        except OSError:
-            pass
-
     if sys.platform == "darwin":
-        # Claude Code stores credentials per config dir: the default item is
-        # "Claude Code-credentials", but a CLAUDE_CONFIG_DIR install uses a
-        # hash-suffixed service name (and the default item may hold an empty
-        # token). Enumerate every matching service and take the first item
-        # with a real token.
-        for service in _keychain_services():
-            try:
-                result = subprocess.run(
-                    ["security", "find-generic-password", "-s", service, "-w"],
-                    capture_output=True, text=True, timeout=5,
-                )
-            except (subprocess.TimeoutExpired, OSError) as e:
-                logger.debug(f"Keychain lookup failed for {service}: {e}")
-                continue
-            if result.returncode == 0:
-                token = _token_from_json_blob(result.stdout.strip())
-                if token:
-                    return token
+        service = keychain_service()
+        try:
+            result = subprocess.run(
+                ["security", "find-generic-password", "-s", service, "-w"],
+                capture_output=True, text=True, timeout=5,
+            )
+        except (subprocess.TimeoutExpired, OSError) as e:
+            logger.debug(f"Keychain lookup failed for {service}: {e}")
+            return None
+        if result.returncode == 0:
+            return _token_from_json_blob(result.stdout.strip())
 
     return None
-
-
-def _keychain_services() -> list[str]:
-    """All keychain service names Claude Code may store credentials under."""
-    services = [KEYCHAIN_SERVICE]
-    try:
-        dump = subprocess.run(
-            ["security", "dump-keychain"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if dump.returncode == 0:
-            for line in dump.stdout.splitlines():
-                # Lines look like:  "svce"<blob>="Claude Code-credentials-53f815ad"
-                if '"svce"<blob>="' not in line:
-                    continue
-                name = line.split('"svce"<blob>="', 1)[1].rstrip('"')
-                if name.startswith(KEYCHAIN_SERVICE) and name not in services:
-                    services.append(name)
-    except (subprocess.TimeoutExpired, OSError) as e:
-        logger.debug(f"Keychain enumeration failed: {e}")
-    return services
 
 
 def _parse_window(value) -> Optional[dict]:

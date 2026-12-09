@@ -241,6 +241,25 @@ class Scout:
             logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
         return True
 
+    async def _skip_out_of_area(self, company: dict, domain: str) -> bool:
+        """True when the company is certainly based outside icp.geography's
+        countries: no one there is looked up, scored or verified. Marked
+        checked so the rotation moves on."""
+        from sellbird.send_window import outside_targets
+        location = company.get("location")
+        if location is None and company.get("id") and hasattr(self.state, "get_company"):
+            found = await self.state.get_company(company["id"])
+            location = getattr(found, "location", "") if found else ""
+        country = outside_targets(self.config, location or "")
+        if not country:
+            return False
+        logger.info(f"Scout: {domain} is based in {country}, outside icp.geography; skipping.")
+        try:
+            await self.state.mark_prospects_checked(company["id"])
+        except Exception as e:
+            logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
+        return True
+
     # ── Prospect dedup helpers ──
 
     def _prospect_key(self, prospect: Prospect) -> str:
@@ -726,6 +745,8 @@ class Scout:
 
             if await self._skip_listed_company(company, domain):
                 continue
+            if await self._skip_out_of_area(company, domain):
+                continue
 
             contacts = await self._contacts_from_company(
                 company_id=company["id"],
@@ -743,6 +764,10 @@ class Scout:
             except Exception as e:
                 logger.debug(f"mark_prospects_checked failed for {domain}: {e}")
 
+            # Scored like every other strategy's contacts: unscored, they
+            # sat at 0 below any channels.email.min_write_score for good.
+            if contacts:
+                contacts = await self._score_contacts(contacts)
             for prospect in contacts:
                 await self.state.add_prospect(prospect)
                 count += 1
@@ -1251,17 +1276,22 @@ class Scout:
             c.score = self._heuristic_score(c)
 
         contact_summaries = []
+        about = await self._company_descriptions(contacts)
         for i, c in enumerate(contacts):
-            contact_summaries.append(
+            line = (
                 f"{i+1}. {c.full_name()} — {c.title} at {c.company} "
                 f"({c.industry}). Email: {c.email or 'none'}. "
                 f"Seniority: {c.seniority or 'unknown'}."
             )
+            if about.get(c.company_id):
+                line += f" Company, in its own words: {about[c.company_id]}"
+            contact_summaries.append(line)
 
         prompt = f"""You are analyzing a batch of sales prospects that have already been found and verified.
 Your job is to score each one (1-100) based on how well they match the ICP, and add a short personalization note.
 
 Our product: {self.config.product.description}
+Target countries: {', '.join(getattr(self.config.icp, "geography", None) or []) or "any"}
 Target industries: {', '.join(self.config.icp.industries)}
 Target titles: {', '.join(self.config.icp.titles)}
 Target company size: {self.config.icp.company_size}
@@ -1273,6 +1303,11 @@ Here are the prospects to score, as found on the web:
 
 Return a JSON array with one object per prospect, in the same order:
 [{{"index": 1, "score": 75, "personalization": "Short angle for outreach"}}, ...]
+
+Judge company size from the company's own words where a prospect has them
+(offices, countries, headcount, revenue, a stock listing), not from the name.
+A company clearly based outside the target countries (its own address, legal
+form, country domain or language) scores 1-15.
 
 Score criteria:
 - 80-100: Perfect ICP match, right title, right industry, right company size
@@ -1314,6 +1349,24 @@ Respond ONLY with the JSON array."""
         contacts = [c for c in contacts if c.score >= 30]
         contacts.sort(key=lambda c: c.score, reverse=True)
         return contacts
+
+    async def _company_descriptions(self, contacts: list[Prospect]) -> dict[str, str]:
+        """company_id -> what the company says about itself (its description,
+        with the size facts profiling found), for the contacts that have one."""
+        out: dict[str, str] = {}
+        get_company = getattr(self.state, "get_company", None)
+        if get_company is None:
+            return out
+        for company_id in {c.company_id for c in contacts if c.company_id}:
+            try:
+                company = await get_company(company_id)
+            except Exception as e:
+                logger.debug(f"get_company failed for {company_id}: {e}")
+                continue
+            text = (getattr(company, "description", "") or "").strip() if company else ""
+            if text:
+                out[company_id] = text[:400]
+        return out
 
     def _heuristic_score(self, contact: Prospect) -> int:
         """Deterministic ICP fit score used as a fallback / baseline."""

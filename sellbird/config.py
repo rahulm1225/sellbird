@@ -613,6 +613,15 @@ class ComplianceConfig(BaseModel):
         return v
 
 
+def min_write_score(config) -> int:
+    """channels.email.min_write_score, or 0 when the config has none or it isn't a number."""
+    email = getattr(getattr(config, "channels", None), "email", None)
+    try:
+        return max(0, int(getattr(email, "min_write_score", 0) or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def compliance_of(config) -> ComplianceConfig:
     """The compliance section, or the defaults when a config has none."""
     found = getattr(config, "compliance", None)

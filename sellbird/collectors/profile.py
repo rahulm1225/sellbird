@@ -328,6 +328,128 @@ def _text(html: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", _strip_code(html)))
 
 
+# ── What a company says about its own size, for the Scout's fit score ──
+# Scoring sees a person's title and a company name. A name says nothing about
+# size, so a firm with dozens of offices and a ten-person boutique scored alike. These are
+# the size facts a company states about itself on its homepage or About page.
+_META_DESCRIPTION = (
+    re.compile(r'<meta[^>]+(?:name|property)=["\'](?:og:)?description["\'][^>]*content=["\']([^"\']{20,400})', re.I),
+    re.compile(r'<meta[^>]+content=["\']([^"\']{20,400})["\'][^>]*(?:name|property)=["\'](?:og:)?description', re.I),
+)
+_NUM = r"\d[\d,.]*\s*(?:\+|k\b|K\b)?"
+_SIZE_CLUES = (
+    re.compile(rf"{_NUM}\s*(?:\+\s*)?(?:offices|locations|branches)\b", re.I),
+    re.compile(rf"{_NUM}\s*(?:\+\s*)?countries\b", re.I),
+    re.compile(rf"{_NUM}\s*(?:\+\s*)?(?:employees|people|staff|team members|engineers|developers|"
+               rf"consultants|recruiters|professionals|experts)\b", re.I),
+    re.compile(r"[$€£]\s?\d[\d,.]*\s*(?:million|billion|bn|m|b)\b(?:\s+(?:in\s+)?revenue)?", re.I),
+    re.compile(r"\b(?:founded|established|since)\s+(?:in\s+)?(?:19|20)\d\d\b", re.I),
+    re.compile(r"\b(?:NYSE|NASDAQ|LSE|FTSE\s*\d+|Fortune\s*\d+|publicly\s+(?:listed|traded))\b", re.I),
+)
+BLURB_MAX = 400
+
+
+# ── Where a company is based, from its own site ──
+# Strongest first: a schema.org address, its own legal form in the
+# copyright line ("© 2026 Acme GmbH"), a country named right after
+# "Address"/"Headquarters", then a country-code domain. A legal form or a
+# country elsewhere on the page proves nothing: sites name customers,
+# offices and markets all over.
+_LD_COUNTRY = re.compile(r'"addressCountry"\s*:\s*(?:\{[^}]*?"name"\s*:\s*)?"([^"]{2,60})"', re.I)
+_LEGAL_FORMS = (
+    (re.compile(r"\bGmbH\b"), "DE"), (re.compile(r"\bB\.\s?V\.?(?=\W|$)"), "NL"),
+    (re.compile(r"\bApS\b"), "DK"), (re.compile(r"\bPvt\.?\s+Ltd\b|\bPrivate\s+Limited\b", re.I), "IN"),
+    (re.compile(r"\bPty\.?\s+Ltd\b", re.I), "AU"), (re.compile(r"\bS\.r\.l\.", re.I), "IT"),
+    (re.compile(r"\bS\.L\.(?=\W|$)"), "ES"), (re.compile(r"\bSARL\b|\bS\.A\.R\.L\.", re.I), "FR"),
+    (re.compile(r"\bOy\b"), "FI"), (re.compile(r"\bFZ-?LLC\b|\bFZCO\b|\bFZE\b|\bDMCC\b"), "AE"),
+)
+_COPYRIGHT = re.compile(r"(?:©|&copy;|\bcopyright\b)(.{0,120})", re.I)
+_ADDRESS_LABEL = re.compile(r"\b(?:address|headquarters|head office|hq|registered office)\b(.{0,160})", re.I)
+# Country-code domains used as generic ones (.io, .ai, .co ...) say nothing.
+_GENERIC_TLDS = {"io", "ai", "co", "me", "tv", "fm", "ly", "so", "sh", "gg", "to", "cc", "vc",
+                 "do", "is", "it", "am", "ms", "la", "ws", "app", "dev", "tech"}
+_COUNTRY_NAMES = {"GB": "United Kingdom", "US": "United States", "AE": "United Arab Emirates"}
+
+
+def country_name(code: str) -> str:
+    """A name ``send_window.country_for`` reads back as ``code``."""
+    import pytz
+    return _COUNTRY_NAMES.get(code, pytz.country_names.get(code, ""))
+
+
+def _named_country(text: str) -> str:
+    from sellbird.send_window import country_for
+    import pytz
+    names = sorted({*pytz.country_names.values(), *_COUNTRY_NAMES.values(), "The Netherlands"},
+                   key=len, reverse=True)
+    for name in names:
+        if re.search(rf"\b{re.escape(name)}\b", text):
+            country, certain = country_for(name)
+            if certain:
+                return country
+    return ""
+
+
+def site_country(domain: str, *pages: str) -> tuple[str, str]:
+    """(two-letter country, why) for where a company says it is based, or
+    ("", "") when its own site doesn't say."""
+    from sellbird.send_window import country_code
+    for html in pages:
+        m = _LD_COUNTRY.search(html or "")
+        if m:
+            raw = m.group(1).strip()
+            code = country_code(raw) or _named_country(raw)
+            if code:
+                return code, "schema.org address"
+    for html in pages:
+        text = html_unescape(_text(html or ""))
+        for line in _COPYRIGHT.findall(text):
+            for pattern, code in _LEGAL_FORMS:
+                if pattern.search(line):
+                    return code, "legal form in the copyright line"
+        for after in _ADDRESS_LABEL.findall(text):
+            code = _named_country(after)
+            if code:
+                return code, "its address"
+    labels = (domain or "").lower().strip(".").split(".")
+    tld = "uk" if labels[-2:] == ["co", "uk"] else (labels[-1] if labels else "")
+    if len(tld) == 2 and tld not in _GENERIC_TLDS:
+        code = country_code(tld)
+        if code:
+            return code, f"its .{tld} domain"
+    return "", ""
+
+
+def company_blurb(*pages: str) -> str:
+    """The company's own one-line description, then the size facts it states
+    about itself ("25+ offices", "18+ countries", "$120 million", "founded in
+    2009"), from its homepage and About page. "" when there is nothing."""
+    description = ""
+    for html in pages:
+        for pattern in _META_DESCRIPTION:
+            m = pattern.search(html or "")
+            if m:
+                description = re.sub(r"\s+", " ", html_unescape(m.group(1))).strip()
+                break
+        if description:
+            break
+    clues: list[str] = []
+    seen: set[str] = set()
+    for html in pages:
+        text = html_unescape(_text(html or ""))
+        for pattern in _SIZE_CLUES:
+            for m in pattern.finditer(text):
+                clue = re.sub(r"\s+", " ", m.group(0)).strip(" ,.")
+                key = clue.lower()
+                if key not in seen and len(clues) < 8:
+                    seen.add(key)
+                    clues.append(clue)
+    parts = [description] if description else []
+    if clues:
+        parts.append("Size facts on its site: " + "; ".join(clues))
+    return " | ".join(parts)[:BLURB_MAX]
+
+
 # ── YC_BACKED: what a company says about itself on its own site ──
 # Never read from ycombinator.com or YC's other sites, whose terms forbid
 # scraping and collecting founders' contacts. What counts is the company's
@@ -856,6 +978,8 @@ class ProfileCollector:
         self.role_keywords = list(role_keywords or [])
         self._client: httpx.AsyncClient | None = None
         self.site_names: dict[str, str] = {}
+        # company_blurb per company, saved as its description after profiling.
+        self.blurbs: dict[str, str] = {}
         # Hosts that answered with a bot challenge (SiteGround's 202,
         # Cloudflare's "Just a moment...") rather than a page.
         self.challenged: set[str] = set()
@@ -1304,6 +1428,17 @@ class ProfileCollector:
                         add("DECISION_MAKER_TITLE",
                             text=f"{label} — {person['title']}", url=turl)
 
+        # Size facts for the fit score, and where the company is based, from
+        # pages already fetched above.
+        pages = (home, *(html for _, html in about_page))
+        blurb = company_blurb(*pages)
+        country, why = site_country(domain, *pages)
+        if country:
+            self.__dict__.setdefault("countries", {})[company_id] = country
+            based = f"Based in {country_name(country) or country} ({why})"
+            blurb = f"{blurb} | {based}" if blurb else based
+        if blurb:
+            self.__dict__.setdefault("blurbs", {})[company_id] = blurb[:BLURB_MAX + 80]
         return obs
 
     async def _improve_name(self, company: dict, domain: str):
@@ -1322,6 +1457,25 @@ class ProfileCollector:
             logger.info(f"profile: {domain} named '{better}' (was '{current}')")
         except Exception as e:
             logger.debug(f"rename_company failed for {domain}: {e}")
+
+    async def _save_blurb(self, company: dict):
+        """Keep what the company says about itself as its description, unless
+        something else (a provider, the user) already wrote one, and where it
+        says it is based as its location, unless it already has one."""
+        blurb = self.__dict__.get("blurbs", {}).pop(company["id"], "")
+        country = self.__dict__.get("countries", {}).pop(company["id"], "")
+        if not blurb and not country:
+            return
+        try:
+            # The queue's rows don't carry these: read them fresh.
+            current = await self.state.get_company(company["id"])
+            if country and current is not None and not (getattr(current, "location", "") or "").strip():
+                await self.state.set_company_location(company["id"], country_name(country) or country)
+            if not blurb or (current is not None and (getattr(current, "description", "") or "").strip()):
+                return
+            await self.state.set_company_description(company["id"], blurb)
+        except Exception as e:
+            logger.debug(f"set_company_description failed for {company.get('domain')}: {e}")
 
     async def _mark_checked(self, company_id: str):
         try:
@@ -1351,6 +1505,7 @@ class ProfileCollector:
             # forever instead of rotating through the rest of the backlog.
             await self._mark_checked(company["id"])
             await self._improve_name(company, domain)
+            await self._save_blurb(company)
             if obs:
                 total += await self.state.add_observations(obs, run_id=run_id)
                 logger.info(f"profile: {domain} → {len(obs)} observation(s)")

@@ -162,3 +162,43 @@ def test_parse_window():
     assert _parse_window({"utilization": "bad"}) is None
     assert _parse_window(None) is None
     assert _parse_window({"utilization": 0})["utilization"] == 0.0
+
+
+def test_quota_reads_only_the_default_login_without_a_config_dir(monkeypatch, tmp_path):
+    from sellbird.integrations import quota
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    assert quota.keychain_service() == "Claude Code-credentials"
+
+
+def test_quota_reads_the_config_dirs_own_login(monkeypatch, tmp_path):
+    """Two accounts on one machine: the gauge must read the login Sellbird's
+    claude -p runs on, never another account's keychain item."""
+    import hashlib
+    from sellbird.integrations import quota
+
+    config = str(tmp_path / "second")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", config)
+    mine = "Claude Code-credentials-" + hashlib.sha256(config.encode()).hexdigest()[:8]
+    assert quota.keychain_service() == mine
+
+    other = json.dumps({"claudeAiOauth": {"accessToken": "sk-ant-oat01-other"}})
+    ours = json.dumps({"claudeAiOauth": {"accessToken": "sk-ant-oat01-ours"}})
+    items = {"Claude Code-credentials": other, mine: ours}
+    asked = []
+
+    def fake_run(cmd, **kwargs):
+        service = cmd[cmd.index("-s") + 1]
+        asked.append(service)
+        class R:
+            returncode = 0 if service in items else 44
+            stdout = items.get(service, "")
+        return R()
+
+    monkeypatch.setattr(quota.sys, "platform", "darwin")
+    monkeypatch.setattr(quota.subprocess, "run", fake_run)
+    assert quota.get_oauth_token() == "sk-ant-oat01-ours"
+    assert asked == [mine]
+
+    # Not logged in there yet: no token, rather than the other account's.
+    del items[mine]
+    assert quota.get_oauth_token() is None
