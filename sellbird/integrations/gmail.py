@@ -14,10 +14,12 @@ Google Postmaster Tools. Sellbird's outbox pacing + kill switches handle the
 rest.
 """
 
+import asyncio
 import base64
 import codecs
 import json
 import logging
+import random
 import time
 import webbrowser
 from collections.abc import Callable
@@ -59,6 +61,31 @@ _NOT_MAIL_CHARSETS = frozenset({"punycode", "idna", "utf_7", "unicode_escape", "
 MAX_DECODE_BYTES = 200_000
 # _request's answer for a 404 when the caller asked to know.
 _GONE = object()
+# Gmail's per-user rate limits answer 429, or 403 with one of these reasons.
+# The request wasn't carried out, so a read waits and tries again rather
+# than failing the whole inbox read (which holds every send for a cycle).
+_RATE_LIMIT_MARKERS = ("rateLimitExceeded", "userRateLimitExceeded", "Quota exceeded")
+RATE_LIMIT_RETRIES = 4
+RATE_LIMIT_MAX_WAIT = 60.0
+# Patched in tests so a retry doesn't really wait.
+_sleep = asyncio.sleep
+
+
+def _rate_limited(resp: httpx.Response) -> bool:
+    if resp.status_code == 429:
+        return True
+    return resp.status_code == 403 and any(m in resp.text for m in _RATE_LIMIT_MARKERS)
+
+
+def _rate_limit_wait(resp: httpx.Response, attempt: int) -> float:
+    """Seconds to wait before retry ``attempt`` (1-based): Gmail's
+    Retry-After when it gives one, else exponential backoff with jitter."""
+    retry_after = resp.headers.get("Retry-After", "")
+    try:
+        wait = float(retry_after)
+    except ValueError:
+        wait = 2.0 ** attempt + random.uniform(0, 1)
+    return max(0.0, min(wait, RATE_LIMIT_MAX_WAIT))
 
 class GmailError(RuntimeError):
     pass
@@ -202,17 +229,29 @@ class GmailProvider(MailProvider):
         if not token:
             return None
         headers = {"Authorization": f"Bearer {token}"}
-        try:
-            async with self._client() as client:
-                resp = await client.request(
-                    method, f"{API_BASE}{path}", headers=headers, **kwargs
-                )
-        except httpx.HTTPError as e:
-            logger.error(f"Gmail request failed ({path}): {e}")
-            if sending:
-                # The request may have reached Gmail before the connection failed.
-                raise RuntimeError("Gmail send outcome is unknown") from e
-            return None
+        attempt = 0
+        while True:
+            try:
+                async with self._client() as client:
+                    resp = await client.request(
+                        method, f"{API_BASE}{path}", headers=headers, **kwargs
+                    )
+            except httpx.HTTPError as e:
+                logger.error(f"Gmail request failed ({path}): {e}")
+                if sending:
+                    # The request may have reached Gmail before the connection failed.
+                    raise RuntimeError("Gmail send outcome is unknown") from e
+                return None
+            # Sends keep their own outcome rules: a refused send is reported,
+            # and the outbox decides when it goes again.
+            if sending or not _rate_limited(resp) or attempt >= RATE_LIMIT_RETRIES:
+                break
+            attempt += 1
+            wait = _rate_limit_wait(resp, attempt)
+            logger.warning(
+                f"Gmail rate limit on {path}; waiting {wait:.0f}s "
+                f"(retry {attempt} of {RATE_LIMIT_RETRIES})")
+            await _sleep(wait)
         if sending and not (200 <= resp.status_code < 300
                             or 400 <= resp.status_code < 500):
             raise RuntimeError("Gmail send outcome is unknown")
