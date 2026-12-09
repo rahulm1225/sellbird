@@ -30,7 +30,7 @@ import json
 import logging
 import random
 import re
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, quote_plus, urlparse
 
 import httpx
@@ -57,6 +57,16 @@ logger = logging.getLogger("sellbird.scout")
 
 # Max queries per cycle to avoid rate limits
 MAX_QUERIES_PER_CYCLE = 3
+# Company discovery rotates through every icp.industries x icp.geography
+# search, oldest first, and runs each one again only after this many days
+# (on Serper, a later results page each time). Without it, every cycle sent
+# the same three searches and paid for answers it already had.
+REQUERY_DAYS = 7
+REQUERY_PAGES = 3
+QUERY_LOG_KEY = "scout.discovery_queries"
+# company_size longer than this is a description for the scorer, not words
+# a search should demand.
+MAX_SIZE_IN_QUERY = 40
 # Delay between search requests (seconds)
 SEARCH_DELAY = (2, 5)
 
@@ -407,11 +417,12 @@ class Scout:
 
     # ── Search backend abstraction ──
 
-    async def _web_search(self, query: str) -> list[tuple[str, str]]:
+    async def _web_search(self, query: str, page: int = 1) -> list[tuple[str, str]]:
         """Search the web using the best available backend.
 
         Returns list of (url, snippet) tuples.
         Tries backends in order: Serper API → TinyFish Search API → DuckDuckGo → Bing → Google.
+        ``page`` is the results page; only Serper uses it.
         """
         if self._queries_this_cycle >= MAX_QUERIES_PER_CYCLE:
             logger.info("Scout: Query limit reached for this cycle. Will continue next cycle.")
@@ -427,7 +438,7 @@ class Scout:
         tinyfish_key = getattr(self.env, "tinyfish_api_key", "") or ""
         backends = []
         if serper_key:
-            backends.append(lambda: self._search_serper(query, serper_key))
+            backends.append(lambda: self._search_serper(query, serper_key, page=page))
         if tinyfish_key:
             backends.append(lambda: self._search_tinyfish(query, tinyfish_key))
         backends.extend([
@@ -463,12 +474,15 @@ class Scout:
             out.append((url, snippet))
         return out
 
-    async def _search_serper(self, query: str, api_key: str) -> list[tuple[str, str]]:
+    async def _search_serper(self, query: str, api_key: str, page: int = 1) -> list[tuple[str, str]]:
         """Search via Serper.dev API — most reliable, $5/mo for 2.5k searches."""
+        body = {"q": query, "num": min(MAX_RESULTS_PER_QUERY, SERPER_MAX_NUM)}
+        if page > 1:
+            body["page"] = int(page)
         resp = await self._fetch(
             "https://google.serper.dev/search",
             method="POST",
-            json_body={"q": query, "num": min(MAX_RESULTS_PER_QUERY, SERPER_MAX_NUM)},
+            json_body=body,
             headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
             retries=2,
         )
@@ -1036,11 +1050,12 @@ class Scout:
         """Find ICP-matching companies via web search."""
         companies = []
 
-        for query in self._build_company_search_queries():
+        for query, page in await self._due_queries(self._build_company_search_queries()):
             if self._queries_this_cycle >= MAX_QUERIES_PER_CYCLE:
                 break
 
-            results = await self._web_search(query)
+            results = await self._web_search(query, page=page)
+            await self._mark_query_run(query)
 
             for url, snippet in results:
                 domain = self._extract_domain(url)
@@ -1077,19 +1092,12 @@ class Scout:
         if not industries:
             return []
 
-        directory_queries = []
-        for industry in industries[:2]:
-            directory_queries.extend([
-                f'site:g2.com/categories "{industry}"',
-                f'site:clutch.co "{industry}" companies',
-                f'"{industry}" company directory list',
-            ])
-
-        for query in directory_queries:
+        for query, page in await self._due_queries(self._build_directory_queries()):
             if self._queries_this_cycle >= MAX_QUERIES_PER_CYCLE:
                 break
 
-            results = await self._web_search(query)
+            results = await self._web_search(query, page=page)
+            await self._mark_query_run(query)
 
             for url, snippet in results:
                 for domain in self._extract_company_domains_from_snippet(snippet, url):
@@ -1200,38 +1208,122 @@ class Scout:
         seen = set()
         return [d for d in domains if not (d in seen or seen.add(d))][:5]
 
+    @staticmethod
+    def _query_terms(value: str) -> str:
+        """An ICP label as plain search words: "Software / IT Services & SaaS"
+        becomes "Software IT Services SaaS". Quoting a label made the search
+        demand that exact phrase, which almost no page contains."""
+        return " ".join(re.sub(r"[\"/&()|,]+", " ", value or "").split())
+
+    def _icp_pairs(self) -> list[tuple[str, str]]:
+        """Every (industry, geography) pair, ordered so consecutive pairs
+        differ in both: each cycle's few searches spread across the whole
+        ICP instead of working through one industry or one country first."""
+        industries = [self._query_terms(i) for i in (self.config.icp.industries or [])]
+        geos = [self._query_terms(g) for g in (self.config.icp.geography or [])]
+        industries = [i for i in industries if i] or [""]
+        geos = [g for g in geos if g] or [""]
+        pairs = []
+        for offset in range(len(geos)):
+            for n, industry in enumerate(industries):
+                pairs.append((industry, geos[(n + offset) % len(geos)]))
+        return pairs
+
     def _build_company_search_queries(self) -> list[str]:
-        """Build search queries to find ICP-matching companies."""
+        """Every company search for the ICP: each industry in each country.
+
+        A short ``icp.company_size`` ("10-50 employees") is added as plain
+        words; a long one is a description for the scorer, never a phrase
+        to search for.
+        """
+        size = self._query_terms(self.config.icp.company_size or "")
+        if len(size) > MAX_SIZE_IN_QUERY:
+            size = ""
+        templates = [
+            lambda i, g: " ".join(p for p in (i, "companies", f"in {g}" if g else "", size) if p),
+            lambda i, g: " ".join(p for p in ("top", i, "companies", g) if p),
+        ]
+        queries = [t(i, g) for t in templates for i, g in self._icp_pairs() if i or g]
+        return list(dict.fromkeys(q.strip() for q in queries if q.strip()))
+
+    def _build_directory_queries(self) -> list[str]:
+        """Directory searches for every industry (G2, Clutch, list pages)."""
         queries = []
-        industries = self.config.icp.industries or [""]
-        geos = self.config.icp.geography or [""]
-        size = self.config.icp.company_size or ""
+        for industry in dict.fromkeys(i for i, _ in self._icp_pairs() if i):
+            queries.extend([
+                f"site:g2.com/categories {industry}",
+                f"site:clutch.co {industry} companies",
+                f"{industry} company directory list",
+            ])
+        return queries
 
-        for industry in industries[:2]:
-            geo = geos[0] if geos else ""
+    async def _query_log(self) -> dict:
+        """{query: {"runs": n, "last": iso time}} for discovery searches,
+        kept in the settings table so the rotation survives restarts."""
+        getter = getattr(self.state, "get_setting", None)
+        if getter is None:
+            return {}
+        try:
+            log = json.loads(await getter(QUERY_LOG_KEY, "{}") or "{}")
+        except (ValueError, TypeError):
+            return {}
+        return log if isinstance(log, dict) else {}
 
-            parts = []
-            if industry:
-                parts.append(f'"{industry}"')
-            if geo:
-                parts.append(f'"{geo}"')
-            if size:
-                parts.append(f'"{size}"')
-            parts.append("company")
-            queries.append(" ".join(parts))
+    async def _due_queries(self, queries: list[str]) -> list[tuple[str, int]]:
+        """(query, results page) for each search that is due: never run
+        first, in the order given, then the longest-unrun. A search run in
+        the last REQUERY_DAYS days waits, so nothing is paid for twice
+        in a row; when it runs again it asks for the next results page."""
+        log = await self._query_log()
+        now = datetime.now(timezone.utc)
+        never, stale = [], []
+        for query in queries:
+            entry = log.get(query)
+            if not isinstance(entry, dict):
+                never.append((query, 1))
+                continue
+            try:
+                last = datetime.fromisoformat(str(entry.get("last")))
+            except ValueError:
+                never.append((query, 1))
+                continue
+            if last.tzinfo is None:
+                last = last.replace(tzinfo=timezone.utc)
+            if now - last < timedelta(days=REQUERY_DAYS):
+                continue
+            runs = int(entry.get("runs") or 0)
+            stale.append((last, query, runs % REQUERY_PAGES + 1))
+        stale.sort(key=lambda item: item[0])
+        due = never + [(query, page) for _, query, page in stale]
+        if not due and queries:
+            logger.info(
+                f"Scout: all {len(queries)} discovery searches ran in the last "
+                f"{REQUERY_DAYS} days; waiting before running them again.")
+        return due
 
-            if geo and industry:
-                queries.append(f'top "{industry}" companies {geo}')
+    async def _mark_query_run(self, query: str):
+        """Record that ``query`` ran now (whatever it found), and drop
+        entries untouched for months so the log stays small."""
+        setter = getattr(self.state, "set_setting", None)
+        if setter is None:
+            return
+        log = await self._query_log()
+        now = datetime.now(timezone.utc)
+        entry = log.get(query) if isinstance(log.get(query), dict) else {}
+        log[query] = {"runs": int(entry.get("runs") or 0) + 1, "last": now.isoformat()}
+        cutoff = now - timedelta(days=90)
 
-        # Drop empties / dupes, cap to budget.
-        seen = set()
-        out = []
-        for q in queries:
-            q = q.strip()
-            if q and q != "company" and q not in seen:
-                seen.add(q)
-                out.append(q)
-        return out[:3]
+        def fresh(item) -> bool:
+            try:
+                last = datetime.fromisoformat(str(item.get("last")))
+            except (ValueError, AttributeError):
+                return False
+            return (last if last.tzinfo else last.replace(tzinfo=timezone.utc)) >= cutoff
+        log = {q: e for q, e in log.items() if isinstance(e, dict) and fresh(e)}
+        try:
+            await setter(QUERY_LOG_KEY, json.dumps(log))
+        except Exception as e:
+            logger.debug(f"Could not save the discovery query log: {e}")
 
     async def _resolve_email(
         self, first_name: str, last_name: str, domain: str
