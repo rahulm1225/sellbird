@@ -124,7 +124,7 @@ def seconds_until_quiet_hours_end(config: SellbirdConfig) -> int:
 # guess, and prospecting every cycle would spend search and verifier credits
 # on people Sellbird can never email. Nothing re-checks a guess, so the window
 # is a day, never all time: an all-time count would stop Scout for good.
-PROSPECT_BACKLOG = 20
+PROSPECT_BACKLOG = 50
 
 
 def _new_counts(summary: dict) -> tuple[int, int]:
