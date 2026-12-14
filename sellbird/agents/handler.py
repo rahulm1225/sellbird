@@ -26,7 +26,7 @@ from sellbird.email_style import style_problems, tidy
 from sellbird.humanize import humanize, humanizer_enabled
 from sellbird.integrations.instantly import InstantlyClient
 from sellbird.integrations.mail_provider import (
-    NATIVE_PROVIDERS, get_mail_provider, strip_quoted_reply,
+    NATIVE_PROVIDERS, get_mail_provider, looks_like_delay, strip_quoted_reply,
 )
 from sellbird.models.conversation import Conversation, Message
 from sellbird.send_window import recipient_zone
@@ -1352,6 +1352,12 @@ class Handler:
 
     async def _handle_bounce(self, msg):
         """A bounce is a data bug AND a reputation threat. Fix both."""
+        if looks_like_delay(msg.subject, msg.body):
+            # The server is still trying. If it gives up, it sends a failure
+            # notice, and that one counts.
+            logger.info("Handler: delivery delay notice; not a bounce.")
+            return
+
         outbox_item = await self._bounced_outbox_item(msg)
         if outbox_item is None:
             # A warmup service, or the user's own mail, shares this inbox. Its

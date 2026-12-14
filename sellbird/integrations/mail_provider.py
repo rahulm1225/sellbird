@@ -182,6 +182,29 @@ def looks_like_bounce(from_email: str, subject: str) -> bool:
     return any(m in f for m in BOUNCE_SENDERS) or any(m in s for m in BOUNCE_SUBJECTS)
 
 
+# "Still trying" notices: Gmail, Exchange, Postfix and Exim subjects.
+_DELAY_SUBJECT = re.compile(
+    r"\(delay(ed)?\)\s*$|^\s*(delivery delayed|delivery incomplete|delayed mail\b"
+    r"|warning: message \S+ delayed)", re.I)
+_FAILURE_SUBJECT = re.compile(
+    r"undeliver|fail|returned mail|could not be delivered|address not found", re.I)
+_DELAY_BODY = re.compile(
+    r"^\s*action:\s*delayed\b|\bgmail will retry for\b|\bthis is a warning message only\b"
+    r"|\bthis is a warning only\b", re.I | re.M)
+
+
+def looks_like_delay(subject: str, body: str = "") -> bool:
+    """A bounce-style notice whose server is still trying to deliver.
+
+    The subject decides when it is clear; the body is only read when the
+    subject says neither "delayed" nor "failed"."""
+    if _DELAY_SUBJECT.search(subject or ""):
+        return True
+    if _FAILURE_SUBJECT.search(subject or ""):
+        return False
+    return bool(_DELAY_BODY.search(body or ""))
+
+
 class MailProvider(ABC):
     """A mailbox Sellbird can send from and read replies out of."""
 

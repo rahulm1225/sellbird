@@ -18,6 +18,7 @@ from sellbird.integrations.mail_provider import (
     MailProvider,
     SendResult,
     looks_like_bounce,
+    looks_like_delay,
 )
 
 
@@ -493,6 +494,48 @@ async def test_a_bounce_without_in_reply_to_still_counts(state, fields):
     assert await state.get_setting("bounce_count") == "1"
     assert await state.get_setting("sending_paused")
     assert (await state.get_prospect(pid)).email_status == "invalid"
+
+
+@pytest.mark.asyncio
+async def test_a_delay_notice_is_not_a_bounce_but_the_failure_after_it_is(state):
+    pid = await _eleven_sent(state)
+    provider = FakeProvider()
+    provider.inbound = [InboundMessage(
+        provider_id="d1", from_email="mailer-daemon@googlemail.com",
+        subject="Delivery Status Notification (Delay)",
+        body="Delivery incomplete. Gmail will retry for 47 more hours.",
+        in_reply_to="<m1@x>", is_bounce=True,
+    )]
+    handler = make_handler(state, provider)
+    await handler._run_native()
+    assert await state.get_setting("bounce_count", "0") == "0"
+    assert not await state.get_setting("sending_paused")
+    prospect = await state.get_prospect(pid)
+    assert prospect.email_status != "invalid" and prospect.status == "contacted"
+
+    provider.inbound = [InboundMessage(
+        provider_id="d2", from_email="mailer-daemon@googlemail.com",
+        subject="Delivery Status Notification (Failure)",
+        body="Message not delivered.", in_reply_to="<m1@x>", is_bounce=True,
+    )]
+    await handler._run_native()
+    assert await state.get_setting("bounce_count") == "1"
+    assert (await state.get_prospect(pid)).email_status == "invalid"
+
+
+@pytest.mark.parametrize("subject,body,delayed", [
+    ("Delivery Status Notification (Delay)", "", True),
+    ("Delivery delayed: failing payments", "", True),
+    ("Delayed Mail (still being retried)", "", True),
+    ("Warning: message 1abC-00 delayed 24 hours", "", True),
+    ("Delivery report", "Action: delayed", True),
+    ("Delivery Status Notification (Failure)", "", False),
+    ("Undeliverable: shipping delays", "Action: delayed", False),
+    ("Undelivered Mail Returned to Sender", "", False),
+    ("Delivery report", "Action: failed", False),
+])
+def test_delay_notices_are_told_apart_from_failures(subject, body, delayed):
+    assert looks_like_delay(subject, body) is delayed
 
 
 @pytest.mark.asyncio

@@ -9,6 +9,9 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **A "still trying" delivery notice no longer counts as a bounce.** Mail
+  servers send one while they retry; Sellbird marked the address invalid and
+  cancelled the follow-ups. Now only a final failure does that.
 - **Bounces of mail Sellbird didn't send no longer count against it.** A warmup
   service's bounces arrive in the same inbox and were added to the bounce
   count, which could pause all sending. Only a bounce matching a sent email
