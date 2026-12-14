@@ -926,6 +926,21 @@ async def test_overpass_throttling_is_an_error_not_an_empty_market(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("response", [
+    httpx.Response(200, json={"error": "You are banned from this instance."}),
+    httpx.Response(200, json={"elements": [], "remark": "runtime error: Query timed out"}),
+    httpx.Response(200, text="<html>mirror error page</html>"),
+])
+async def test_overpass_refusal_with_a_200_is_an_error_not_an_empty_market(response):
+    """Overpass sends bans and runtime errors as a 200 with no elements."""
+    provider = D.OpenStreetMap()
+    with pytest.raises(RuntimeError, match="Overpass"):
+        async with _client(lambda request: response) as client:
+            await provider.fetch(client, {}, D.DiscoveryQuery(
+                term="roofer", coordinate="39.7,-104.9,40"))
+
+
+@pytest.mark.asyncio
 async def test_overpass_falls_over_to_the_next_mirror(monkeypatch):
     monkeypatch.setattr(D.OpenStreetMap, "BACKOFF", 0.0)
     calls = {"n": 0}
@@ -1743,3 +1758,15 @@ async def test_osm_maps_spanish_business_terms():
     assert provider._tags("comercio al mayor") == ["shop=wholesale"]
     assert provider._tags("mayorista") == ["shop=wholesale"]
     assert provider._tags("mayor's office") == []
+
+
+@pytest.mark.asyncio
+async def test_osm_maps_food_and_drink_terms():
+    provider = D.OpenStreetMap()
+    assert provider._tags("Seafood and fish restaurants") == ["amenity=restaurant"]
+    assert provider._tags("Cafes and coffee shops") == ["amenity=cafe"]
+    assert provider._tags("coffee roasters") == ["amenity=cafe"]
+    assert provider._tags("balık restoranı") == ["amenity=restaurant"]
+    assert provider._tags("esnaf lokantası") == ["amenity=restaurant"]
+    assert provider._tags("meyhane") == ["amenity=restaurant", "amenity=bar"]
+    assert provider._tags("kafe") == ["amenity=cafe"]

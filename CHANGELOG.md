@@ -7,6 +7,14 @@ minor versions can still change behaviour.
 
 ## [Unreleased]
 
+### Added
+
+- **OpenStreetMap finds restaurants and cafes.** The free source had no
+  food-and-drink categories, so an ICP of restaurants or cafes stopped with
+  "OpenStreetMap has no category". `restaurant`, `cafe` and `coffee` now map
+  to `amenity=restaurant` and `amenity=cafe`, along with the Turkish
+  `restoran`, `lokanta`, `meyhane` (restaurants and bars) and `kafe`.
+
 ### Fixed
 
 - **A "still trying" delivery notice no longer counts as a bounce.** Mail
@@ -16,6 +24,12 @@ minor versions can still change behaviour.
   service's bounces arrive in the same inbox and were added to the bounce
   count, which could pause all sending. Only a bounce matching a sent email
   (by message id, or the failed address it names) counts now.
+- **An Overpass refusal is an error, not an empty market.** Overpass answers
+  a ban or a runtime error (a query timeout, say) with a 200 and an `error` or
+  `remark` instead of elements, and some mirrors answer with an HTML page. All
+  three read as "0 businesses here", so a blocked run looked like a clean one.
+  They now fail the query with Overpass's reason.
+
 - **An SMTP inbox that can't log in to IMAP holds sending instead of reading
   as empty.** A refused IMAP login (a Gmail account that wants an app
   password, a changed password) was logged and then reported as "no new

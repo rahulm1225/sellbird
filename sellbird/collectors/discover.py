@@ -1117,6 +1117,15 @@ class OpenStreetMap(DiscoveryProvider):
         "panader": ['shop=bakery'],
         "clinica": ['amenity=clinic'],
         "clínica": ['amenity=clinic'],
+        # Food and drink
+        "restaurant": ['amenity=restaurant'],
+        "cafe": ['amenity=cafe'],
+        "coffee": ['amenity=cafe'],
+        # Turkish terms
+        "restoran": ['amenity=restaurant'],
+        "lokanta": ['amenity=restaurant'],
+        "meyhane": ['amenity=restaurant', 'amenity=bar'],
+        "kafe": ['amenity=cafe'],
     }
 
     def _tags(self, term: str) -> list[str]:
@@ -1186,8 +1195,25 @@ class OpenStreetMap(DiscoveryProvider):
             raise RuntimeError("Could not reach any Overpass mirror.")
         r.raise_for_status()
 
+        # Overpass reports refusals (bans, runtime errors) with a 200 and an
+        # "error" or "remark" field instead of elements, and some mirrors
+        # answer with an HTML page. Either way there is no answer here, and
+        # returning [] would pass it off as an empty market.
+        try:
+            data = r.json()
+        except ValueError:
+            raise RuntimeError(
+                "Overpass answered with something other than JSON (often a "
+                "mirror's error page). Re-run later or use a paid provider.")
+        if not isinstance(data, dict):
+            raise RuntimeError("Overpass answered with unexpected JSON.")
+        problem = data.get("error") or (
+            data.get("remark") if "error" in str(data.get("remark") or "").lower() else "")
+        if problem:
+            raise RuntimeError(f"Overpass refused the query: {str(problem)[:200]}")
+
         out = []
-        for el in r.json().get("elements") or []:
+        for el in data.get("elements") or []:
             tags = el.get("tags") or {}
             name = tags.get("name") or ""
             if not name:
