@@ -39,6 +39,9 @@ logger = logging.getLogger("sellbird.handler")
 
 KILL_SWITCH_KEY = "sending_paused"
 BOUNCE_COUNT_KEY = "bounce_count"
+# Addresses named in a bounce notice.
+_ADDRESS_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
 # Kill switch only engages after this many sends (a tiny sample lies).
 MIN_SENDS_FOR_KILL_SWITCH = 10
 
@@ -1332,11 +1335,36 @@ class Handler:
             provider.confirm_read()
         return complete
 
+    async def _bounced_outbox_item(self, msg) -> dict | None:
+        """The sent email a bounce is about, or None if Sellbird didn't send it.
+
+        Not every mail server sets In-Reply-To on a bounce, so fall back to
+        References, then to the failed address it names.
+        """
+        headers = msg.headers or {}
+        for message_id in [msg.in_reply_to, *headers.get("references", "").split()]:
+            item = await self.state.find_outbox_by_message_id(message_id)
+            if item:
+                return item
+        named = f"{headers.get('x-failed-recipients', '')} {msg.body or ''}"
+        return await self.state.find_sent_outbox_by_recipients(
+            _ADDRESS_RE.findall(named))
+
     async def _handle_bounce(self, msg):
         """A bounce is a data bug AND a reputation threat. Fix both."""
-        outbox_item = await self.state.find_outbox_by_message_id(msg.in_reply_to)
+        outbox_item = await self._bounced_outbox_item(msg)
+        if outbox_item is None:
+            # A warmup service, or the user's own mail, shares this inbox. Its
+            # bounces say nothing about Sellbird's list, so they never count
+            # towards the kill switch.
+            logger.warning(
+                f"Handler: bounce received ({msg.subject[:60]}) but it isn't "
+                "for an email Sellbird sent; not counted."
+            )
+            return
+
         prospect = None
-        if outbox_item:
+        if outbox_item["prospect_id"]:
             prospect = await self.state.get_prospect(outbox_item["prospect_id"])
 
         if prospect:
@@ -1353,8 +1381,8 @@ class Handler:
             )
         else:
             logger.warning(
-                f"Handler: bounce received ({msg.subject[:60]}) but couldn't "
-                "match it to a sent email."
+                f"Handler: bounce received ({msg.subject[:60]}) for a sent "
+                "email whose prospect is no longer on file."
             )
 
         bounces = await self.state.increment_setting(BOUNCE_COUNT_KEY)

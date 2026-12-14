@@ -9,6 +9,10 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **Bounces of mail Sellbird didn't send no longer count against it.** A warmup
+  service's bounces arrive in the same inbox and were added to the bounce
+  count, which could pause all sending. Only a bounce matching a sent email
+  (by message id, or the failed address it names) counts now.
 - **An SMTP inbox that can't log in to IMAP holds sending instead of reading
   as empty.** A refused IMAP login (a Gmail account that wants an app
   password, a changed password) was logged and then reported as "no new

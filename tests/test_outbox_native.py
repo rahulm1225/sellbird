@@ -443,6 +443,58 @@ async def test_bounce_marks_invalid_and_kill_switch(state):
     assert await state.get_setting("sending_paused") != ""
 
 
+async def _eleven_sent(state):
+    pid = await seed_prospect(state, status="contacted")
+    for i in range(11):
+        oid = await state.add_outbox_item(
+            prospect_id=pid, to_email="jane@acme.com", subject="s", body="b",
+            send_at=_now_iso(), status="approved", campaign_id=f"c{i}", step=1,
+        )
+        await state.update_outbox_item(
+            oid, status="sent", message_id=f"<m{i}@x>", sent_at=_now_iso())
+    return pid
+
+
+@pytest.mark.asyncio
+async def test_a_bounce_of_mail_sellbird_did_not_send_is_not_counted(state):
+    """A warmup service's bounces land in the same inbox."""
+    pid = await _eleven_sent(state)
+    provider = FakeProvider()
+    provider.inbound = [InboundMessage(
+        provider_id="b1", from_email="mailer-daemon@googlemail.com",
+        subject="Delivery Status Notification (Failure)",
+        body="Problem delivering your message to sam@warmup.example.",
+        in_reply_to="<w1@warmup.example>", is_bounce=True,
+        headers={"x-failed-recipients": "sam@warmup.example"},
+    )]
+    await make_handler(state, provider)._run_native()
+
+    assert (await state.get_setting("bounce_count", "0")) == "0"
+    assert not await state.get_setting("sending_paused")
+    assert (await state.get_prospect(pid)).email_status != "invalid"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [
+    {"headers": {"references": "<other@x> <m3@x>"}},
+    {"headers": {"x-failed-recipients": "Jane@Acme.com"}},
+    {"body": "Your message to <jane@acme.com> couldn't be delivered."},
+    {"body": "We could not reach jane@acme.com."},
+])
+async def test_a_bounce_without_in_reply_to_still_counts(state, fields):
+    pid = await _eleven_sent(state)
+    provider = FakeProvider()
+    provider.inbound = [InboundMessage(
+        provider_id="b1", from_email="postmaster@acme.com",
+        subject="Undeliverable: s", is_bounce=True, **fields,
+    )]
+    await make_handler(state, provider)._run_native()
+
+    assert await state.get_setting("bounce_count") == "1"
+    assert await state.get_setting("sending_paused")
+    assert (await state.get_prospect(pid)).email_status == "invalid"
+
+
 @pytest.mark.asyncio
 async def test_inbound_dedup(state):
     await seed_prospect(state, status="contacted")

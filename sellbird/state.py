@@ -2487,6 +2487,22 @@ class StateManager:
                 row = await cursor.fetchone()
                 return dict(row) if row else None
 
+    async def find_sent_outbox_by_recipients(self, emails) -> dict | None:
+        """The latest email actually sent to any of these addresses."""
+        wanted = sorted({e.strip().lower() for e in emails if e and e.strip()})[:50]
+        if not wanted:
+            return None
+        marks = ",".join("?" * len(wanted))
+        async with self._connect() as db:
+            db.row_factory = aiosqlite.Row
+            async with db.execute(
+                f"SELECT * FROM outbox WHERE status = 'sent' "
+                f"AND LOWER(to_email) IN ({marks}) ORDER BY sent_at DESC LIMIT 1",
+                wanted,
+            ) as cursor:
+                row = await cursor.fetchone()
+                return dict(row) if row else None
+
     # ── Signal vocabulary (governed; user-confirmed before collection) ──
 
     async def upsert_signal_code(
