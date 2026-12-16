@@ -17,6 +17,14 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **A reply from an address Sellbird doesn't know is matched by its thread.**
+  Replies were matched by the sender's address alone, so a colleague
+  answering, a personal address or an auto-responder writing from
+  `hello+noreply@` was dropped as "No prospect found" and the follow-ups kept
+  going. Now Sellbird finds who it answers through the email it replies to
+  (In-Reply-To, then References, then the Gmail thread). Mail from your own
+  inboxes never counts, and an opt-out from someone else in the thread stops
+  both addresses.
 - **People lists everyone, not just the newest 200.** The page loaded 200
   people and searched and filtered only those, so anyone older couldn't be
   found there even though the count above showed them all. It now loads up to

@@ -635,3 +635,70 @@ async def test_actions_are_indexed_by_type(state):
                               "AND tbl_name = 'actions'") as cursor:
             names = {r[0] for r in await cursor.fetchall()}
     assert "idx_actions_type_created" in names
+
+
+# ── replies from an address Sellbird doesn't know ──
+
+
+async def _sent_to_jane(state, thread_ref="t-jane"):
+    pid = await seed_prospect(state, email="jane@example.com", status="contacted")
+    oid = await state.add_outbox_item(
+        prospect_id=pid, to_email="jane@example.com", subject="s1", body="b",
+        send_at=_now_iso(), status="approved", campaign_id="c1", step=1,
+    )
+    await state.update_outbox_item(oid, status="sent", message_id="<sent1@example.com>",
+                                   thread_ref=thread_ref, sent_at=_now_iso())
+    await state.add_outbox_item(
+        prospect_id=pid, to_email="jane@example.com", subject="s2", body="b",
+        send_at=_now_iso(), status="approved", campaign_id="c1", step=2,
+    )
+    return pid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("headers", [
+    {"in_reply_to": "<sent1@example.com>"},
+    {"headers": {"references": "<other@example.com> <sent1@example.com>"}},
+    {"thread_ref": "t-jane"},
+])
+async def test_a_reply_from_another_address_is_matched_by_its_thread(state, headers):
+    pid = await _sent_to_jane(state)
+    provider = FakeProvider()
+    provider.inbound = [InboundMessage(
+        provider_id="in-other", from_email="hello+noreply@example.com",
+        subject="Re: s1", body="Thanks for reaching out, we'll be in touch.", **headers,
+    )]
+    await make_handler(state, provider, intent="ooo")._run_native()
+
+    assert (await state.get_prospect(pid)).status == "replied"
+    assert len(await state.get_outbox(status="cancelled")) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_reply_in_an_unrelated_thread_from_an_unknown_address_is_ignored(state):
+    pid = await _sent_to_jane(state)
+    provider = FakeProvider()
+    provider.inbound = [InboundMessage(
+        provider_id="in-stranger", from_email="news@example.org", subject="Our newsletter",
+        body="This week's news.", in_reply_to="<unrelated@example.org>", thread_ref="t-other",
+    )]
+    await make_handler(state, provider)._run_native()
+
+    assert (await state.get_prospect(pid)).status == "contacted"
+    assert await state.get_outbox(status="cancelled") == []
+
+
+@pytest.mark.asyncio
+async def test_your_own_mail_in_a_prospects_thread_is_not_their_reply(state):
+    pid = await _sent_to_jane(state)
+    provider = FakeProvider()
+    handler = make_handler(state, provider)
+    own = str(handler.config.persona.email or "me@example.com").lower()
+    handler._own_addresses = {own}
+    provider.inbound = [InboundMessage(
+        provider_id="in-own", from_email=own, subject="Re: s1",
+        body="Note to self.", thread_ref="t-jane",
+    )]
+    await handler._run_native()
+
+    assert (await state.get_prospect(pid)).status == "contacted"

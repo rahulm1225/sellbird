@@ -841,6 +841,33 @@ class Handler:
             "Kept the message; no reply sent."
         )
 
+    async def _prospect_from_thread(self, sender: str, reply_meta: dict):
+        """Who a reply from an unknown address answers, found through the
+        email it replies to: a colleague answering, a personal address, or an
+        auto-responder writing from hello+noreply@. Matched by the Message-ID
+        it answers (In-Reply-To, then References), then by the provider
+        thread Sellbird's email went out in. Mail from Sellbird's own inboxes
+        is never a prospect's reply."""
+        own = set(self._own_addresses) | {str(self.config.persona.email or "").lower()}
+        if sender.lower() in own:
+            return None
+        item = None
+        for message_id in [reply_meta.get("in_reply_to", ""),
+                           *str(reply_meta.get("references", "")).split()]:
+            item = await self.state.find_outbox_by_message_id(message_id)
+            if item and item.get("status") == "sent":
+                break
+            item = None
+        if item is None:
+            item = await self.state.find_sent_outbox_by_thread(reply_meta.get("thread_ref", ""))
+        if item is None or not item.get("prospect_id"):
+            return None
+        prospect = await self.state.get_prospect(item["prospect_id"])
+        if prospect:
+            logger.info(f"Handler: reply from {sender} matched to {prospect.email} "
+                        "by the email it answers.")
+        return prospect
+
     async def _process_reply(
         self,
         lead_email: str,
@@ -852,6 +879,8 @@ class Handler:
         """Classify, record, and respond to a single reply."""
         # Find the prospect by email (indexed lookup)
         prospect = await self.state.get_prospect_by_email(lead_email)
+        if not prospect:
+            prospect = await self._prospect_from_thread(lead_email, reply_meta or {})
         if not prospect:
             logger.warning(f"Handler: No prospect found for {lead_email}")
             return
@@ -991,6 +1020,9 @@ class Handler:
             await self.state.update_prospect_status(prospect.id, "opted_out")
             # Suppressed by address too, so a re-import or another campaign can't reach them.
             await self._suppress(lead_email, "opted_out", "reply")
+            if prospect.email and prospect.email.lower() != lead_email.lower():
+                # Someone else answered their thread asking to stop: stop both.
+                await self._suppress(prospect.email, "opted_out", "reply")
             await self.state.log_action(
                 action_type="opt_out",
                 agent="handler",
@@ -1305,6 +1337,8 @@ class Handler:
                         reply_meta={
                             "thread_ref": msg.thread_ref,
                             "message_id": msg.message_id,
+                            "in_reply_to": msg.in_reply_to,
+                            "references": (msg.headers or {}).get("references", ""),
                             "subject": msg.subject,
                             **({"mailbox_id": mailbox_id} if mailbox_id is not None else {}),
                         },
