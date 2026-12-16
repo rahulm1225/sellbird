@@ -165,6 +165,14 @@ def test_the_pipeline_route_names_stages_sources_and_what_stops_a_sequence(clien
     assert client.get("/api/prospects").json()[0]["stage"] == "new"
 
 
+def test_people_lists_everyone_not_just_the_newest_200(client):
+    run(StateManager(str(client.db_path)).init_db())
+    for i in range(250):
+        _sql(client.db_path, "INSERT INTO prospects (id, first_name, email, company, status) "
+             f"VALUES ('p{i}', 'Person', 'person{i}@example.com', 'Acme', 'new')")
+    assert len(client.get("/api/prospects").json()) == 250
+
+
 def test_moving_a_stage_and_recording_a_meeting_from_the_dashboard(client):
     _seed(client)
     assert client.post("/api/prospects/p1/stage", json={"stage": "galaxy"}).status_code == 400

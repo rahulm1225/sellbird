@@ -17,6 +17,10 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **People lists everyone, not just the newest 200.** The page loaded 200
+  people and searched and filtered only those, so anyone older couldn't be
+  found there even though the count above showed them all. It now loads up to
+  2,000, like Companies.
 - **A "still trying" delivery notice no longer counts as a bounce.** Mail
   servers send one while they retry; Sellbird marked the address invalid and
   cancelled the follow-ups. Now only a final failure does that.

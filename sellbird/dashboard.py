@@ -1422,9 +1422,15 @@ async def get_usage():
     }
 
 
+# People loads everyone up to this many, newest first. The page searches and
+# filters this list itself, so anyone left out can't be found there at all.
+PEOPLE_TAB_LIMIT = 2000
+
+
 @app.get("/api/prospects")
 async def get_prospects():
-    rows = await query_db("SELECT * FROM prospects ORDER BY created_at DESC LIMIT 200")
+    rows = await query_db("SELECT * FROM prospects ORDER BY created_at DESC LIMIT ?",
+                          (PEOPLE_TAB_LIMIT,))
     # Someone whose opt-out was undone keeps a way to see what happened.
     undone = {r["pid"] for r in await query_db(
         "SELECT DISTINCT json_extract(details_json, '$.prospect_id') AS pid FROM actions "
