@@ -254,3 +254,76 @@ async def test_derive_pattern_spends_and_respects_hunter_budget(state, monkeypat
     _, source, _ = await derive_pattern("second-co.com", state=state)
     assert source == "default"
     assert calls == ["first-co.com"]
+
+
+# ── another format when the guess is rejected ──
+
+
+def _google(monkeypatch, verdicts):
+    """Google MX, no Hunter, and Reoon answering from `verdicts` by address."""
+    async def google_mx(domain):
+        return "aspmx.l.google.com"
+    monkeypatch.setattr(ef, "get_mx_host", google_mx)
+    monkeypatch.setattr(ef, "_hunter_api_key", lambda: "")
+    asked = []
+
+    async def fake_reoon(email, key):
+        asked.append(email)
+        return verdicts.get(email, {"status": "invalid", "catch_all": False})
+    monkeypatch.setattr(ef, "verify_reoon", fake_reoon)
+    return asked
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_guess_tries_the_next_format_and_remembers_it(state, monkeypatch):
+    asked = _google(monkeypatch, {"jane@example.com": {"status": "valid", "catch_all": False}})
+    result = await find_email("Jane", "Doe", "example.com", env=Env(reoon="k"), state=state)
+    assert (result.email, result.status) == ("jane@example.com", "verified")
+    assert asked == ["jane.doe@example.com", "jane@example.com"]
+    cached = await state.get_email_pattern("example.com")
+    assert (cached["pattern"], cached["source"]) == ("{f}", "verified_guess")
+
+    # A colleague there is right first time: one check, not two.
+    asked.clear()
+    result = await find_email("John", "Roe", "example.com", env=Env(reoon="k"), state=state)
+    assert asked == ["john@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_at_most_three_more_formats_are_tried(state, monkeypatch):
+    asked = _google(monkeypatch, {})
+    result = await find_email("Jane", "Doe", "example.com", env=Env(reoon="k"), state=state)
+    assert result.status == "invalid" and result.email == "jane.doe@example.com"
+    assert len(asked) == 1 + ef.MAX_EXTRA_PATTERNS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", [
+    {"status": "valid", "catch_all": True},   # the domain turns out to accept anything
+    {"status": "unknown", "catch_all": False},  # the verifier can't tell
+])
+async def test_retrying_stops_when_checks_stop_telling(state, monkeypatch, second):
+    asked = _google(monkeypatch, {"jane@example.com": second})
+    result = await find_email("Jane", "Doe", "example.com", env=Env(reoon="k"), state=state)
+    assert result.status == "invalid" and result.email == "jane.doe@example.com"
+    assert asked == ["jane.doe@example.com", "jane@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_rejected_address_from_real_evidence_is_not_retried(state, monkeypatch):
+    asked = _google(monkeypatch, {"jane@example.com": {"status": "valid", "catch_all": False}})
+    await state.save_email_pattern("example.com", pattern="{f}.{l}", source="hunter_domain_search",
+                                   confidence=0.9)
+    result = await find_email("Jane", "Doe", "example.com", env=Env(reoon="k"), state=state)
+    assert result.status == "invalid"
+    assert asked == ["jane.doe@example.com"]
+
+
+@pytest.mark.asyncio
+async def test_a_retry_never_confirms_a_colleagues_mailbox(state, monkeypatch):
+    # jdoe@ is how John Doe's address would read; it's never tried for Jane.
+    asked = _google(monkeypatch, {"jdoe@example.com": {"status": "valid", "catch_all": False}})
+    result = await find_email("Jane", "Doe", "example.com", env=Env(reoon="k"), state=state,
+                              other_people=[("John", "Doe")])
+    assert "jdoe@example.com" not in asked
+    assert result.status == "invalid"

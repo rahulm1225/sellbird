@@ -9,6 +9,18 @@ minor versions can still change behaviour.
 
 ### Added
 
+- **A rejected address guess tries the next common format.** Sellbird checked
+  one guess (first.last@) per person and gave up when the domain said no,
+  though the domain was only saying the format was wrong. Now, where nothing
+  showed the format, it tries up to three more (first@, flast@, firstlast@)
+  until one is confirmed, stops as soon as checks stop telling (a catch-all
+  or an unclear answer), never tries an address a colleague could own, and
+  remembers the confirmed format, so colleagues there need one check.
+- **Scout reads press, privacy, imprint and careers pages for the email
+  format.** When the team and about pages publish nobody's own address, up to
+  three more of the site's own pages are read, only for the addresses they
+  publish. Nobody named on them becomes a prospect.
+
 - **OpenStreetMap finds restaurants and cafes.** The free source had no
   food-and-drink categories, so an ICP of restaurants or cafes stopped with
   "OpenStreetMap has no category". `restaurant`, `cafe` and `coffee` now map
