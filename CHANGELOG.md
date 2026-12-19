@@ -29,6 +29,11 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **Accented names keep their letters in addresses.** Sellbird dropped every
+  letter outside a-z, so Shóna McManus was guessed as shna.mcmanus@ and
+  João as joo@. Accents now become their plain letter (shona, joao), and
+  ß, æ, ø and ł are spelled the way mail systems write them (ss, ae, o, l).
+
 - **A reply from an address Sellbird doesn't know is matched by its thread.**
   Replies were matched by the sender's address alone, so a colleague
   answering, a personal address or an auto-responder writing from

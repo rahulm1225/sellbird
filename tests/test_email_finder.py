@@ -327,3 +327,18 @@ async def test_a_retry_never_confirms_a_colleagues_mailbox(state, monkeypatch):
                               other_people=[("John", "Doe")])
     assert "jdoe@example.com" not in asked
     assert result.status == "invalid"
+
+
+@pytest.mark.parametrize("first,last,expected", [
+    ("Shóna", "McManus", "shona.mcmanus@example.com"),
+    ("Zoë", "Brontë", "zoe.bronte@example.com"),
+    ("Ciarán", "Ó Dálaigh", "ciaran.odalaigh@example.com"),
+    ("Łukasz", "Weiß", "lukasz.weiss@example.com"),
+    ("Søren", "Ærø", "soren.aero@example.com"),
+])
+def test_accented_names_keep_their_letters(first, last, expected):
+    assert build_email("{f}.{l}", first, last, "example.com") == expected
+
+
+def test_an_accented_name_still_matches_its_published_address():
+    assert infer_pattern_from_email("shona@example.com", "Shóna", "McManus") == "{f}"

@@ -24,6 +24,7 @@ import logging
 import os
 import random
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -105,8 +106,19 @@ def _clean_domain(domain: str) -> str:
     return domain
 
 
+# Letters with no decomposed form, written the way mail systems spell them.
+_TRANSLIT = str.maketrans({"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ð": "d",
+                           "ł": "l", "þ": "th", "ı": "i", "ħ": "h"})
+
+
 def _clean_name_part(value: str) -> str:
-    return re.sub(r"[^a-z]", "", (value or "").lower())
+    """A name as it appears in an address: Shóna → shona, Zoë → zoe,
+    Łukasz → lukasz, Weiß → weiss. Accents become their plain letter
+    rather than vanishing (Shóna was shna@)."""
+    value = (value or "").lower().translate(_TRANSLIT)
+    value = "".join(ch for ch in unicodedata.normalize("NFKD", value)
+                    if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z]", "", value)
 
 
 def build_email(pattern: str, first: str, last: str, domain: str) -> str:
