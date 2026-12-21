@@ -483,3 +483,22 @@ async def test_at_most_three_extra_pages_are_read(no_network):
     read = [u for u in scout.fetched if u.rstrip("/").rsplit("/", 1)[-1]
             in ("press", "media", "privacy", "imprint", "careers", "investors")]
     assert len(read) == scout_mod.EVIDENCE_PAGES
+
+
+@pytest.mark.asyncio
+async def test_the_format_is_learned_for_anyone_named_not_only_founders(no_network):
+    # Nobody here is a founder or an owner: the extra pages are still read,
+    # and the format they show applies to everyone at the company.
+    pages = {
+        "https://acme.example": FOUNDER_HOME,
+        "https://acme.example/about/": ("<h3>Lena Moss</h3><p>Marketing Director</p>"
+                                        "<h3>Theo Park</h3><p>Office Manager</p>"),
+        "https://acme.example/press/": '<p>Media: <a href="mailto:lmoss@acme.example">Lena</a></p>',
+    }
+    scout = site_scout(pages)
+    members = await scout._scrape_team_page("acme.example")
+    assert {m["last_name"] for m in members} == {"Moss", "Park"}
+    assert not any(m.get("owner") for m in members)
+    assert "https://acme.example/press/" in scout.fetched
+    learned = scout.state.patterns["acme.example"]
+    assert (learned["pattern"], learned["source"]) == ("{fi}{l}", "site_address")
