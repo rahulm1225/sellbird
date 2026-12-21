@@ -427,3 +427,78 @@ async def test_scout_search_web_uses_tinyfish_backend():
     assert called == [("tinyfish", "Denver roofers", "tf_key")]
     assert len(results) == 1
     assert results[0][0] == "https://summit.example"
+
+
+# ── more of the site's own pages, only for the email format ──
+
+FOUNDER_HOME = ('<a href="/about/">About</a><a href="/press/">Press</a>'
+                '<a href="/privacy-policy/">Privacy policy</a><a href="/careers/">Careers</a>'
+                '<a href="/blog/2026/12/launch/">Launch post</a>')
+FOUNDER_ABOUT = "<h3>Nora Vale</h3><p>Founder &amp; CEO</p><h3>Owen Pike</h3><p>CTO</p>"
+
+
+def test_evidence_links_pick_press_privacy_and_careers_not_posts():
+    links = scout_mod.people_mod.evidence_links([("https://acme.example", FOUNDER_HOME)])
+    assert set(links) == {"https://acme.example/press/", "https://acme.example/privacy-policy/",
+                          "https://acme.example/careers/"}
+    assert links[-1] == "https://acme.example/careers/"   # press and privacy first
+
+
+@pytest.mark.asyncio
+async def test_with_no_personal_address_scout_reads_press_and_privacy_for_the_format(no_network):
+    pages = {
+        "https://acme.example": FOUNDER_HOME,
+        "https://acme.example/about/": FOUNDER_ABOUT,
+        "https://acme.example/press/": '<p>Media: <a href="mailto:owen.pike@acme.example">Owen</a></p>',
+        "https://acme.example/privacy-policy/": "<p>Contact our DPO, Ida Lund.</p>",
+        "https://acme.example/careers/": "<p>No openings.</p>",
+    }
+    scout = site_scout(pages)
+    members = await scout._scrape_team_page("acme.example")
+    assert {m["last_name"] for m in members} == {"Vale", "Pike"}   # nobody from the extra pages
+    assert "https://acme.example/press/" in scout.fetched
+    learned = scout.state.patterns["acme.example"]
+    assert (learned["pattern"], learned["source"]) == ("{f}.{l}", "site_address")
+
+
+@pytest.mark.asyncio
+async def test_extra_pages_are_not_read_when_the_format_is_already_known(no_network):
+    pages = {
+        "https://acme.example": FOUNDER_HOME,
+        "https://acme.example/about/": FOUNDER_ABOUT + '<a href="mailto:nora@acme.example">Email Nora</a>',
+    }
+    scout = site_scout(pages)
+    await scout._scrape_team_page("acme.example")
+    assert not any(u.endswith(("/press/", "/privacy-policy/", "/careers/")) for u in scout.fetched)
+
+
+@pytest.mark.asyncio
+async def test_at_most_three_extra_pages_are_read(no_network):
+    extra = "".join(f'<a href="/{p}/">{p}</a>' for p in
+                    ("press", "media", "privacy", "imprint", "careers", "investors"))
+    pages = {"https://acme.example": extra + '<a href="/about/">About</a>',
+             "https://acme.example/about/": FOUNDER_ABOUT}
+    scout = site_scout(pages)
+    await scout._scrape_team_page("acme.example")
+    read = [u for u in scout.fetched if u.rstrip("/").rsplit("/", 1)[-1]
+            in ("press", "media", "privacy", "imprint", "careers", "investors")]
+    assert len(read) == scout_mod.EVIDENCE_PAGES
+
+
+@pytest.mark.asyncio
+async def test_the_format_is_learned_for_anyone_named_not_only_founders(no_network):
+    # Nobody here is a founder or an owner: the extra pages are still read,
+    # and the format they show applies to everyone at the company.
+    pages = {
+        "https://acme.example": FOUNDER_HOME,
+        "https://acme.example/about/": ("<h3>Lena Moss</h3><p>Marketing Director</p>"
+                                        "<h3>Theo Park</h3><p>Office Manager</p>"),
+        "https://acme.example/press/": '<p>Media: <a href="mailto:lmoss@acme.example">Lena</a></p>',
+    }
+    scout = site_scout(pages)
+    members = await scout._scrape_team_page("acme.example")
+    assert {m["last_name"] for m in members} == {"Moss", "Park"}
+    assert not any(m.get("owner") for m in members)
+    assert "https://acme.example/press/" in scout.fetched
+    learned = scout.state.patterns["acme.example"]
+    assert (learned["pattern"], learned["source"]) == ("{fi}{l}", "site_address")

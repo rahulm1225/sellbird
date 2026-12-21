@@ -43,7 +43,7 @@ from sellbird.collectors.profile import _reads_like_title, fold_accents, looks_l
 from sellbird.config import SellbirdConfig, EnvConfig, live_do_not_contact
 from sellbird.gate import do_not_contact_domain_match
 from sellbird.integrations.email_finder import (
-    DEFAULT_PATTERN, SMALL_BUSINESS_PATTERN, find_email, site_email_evidence,
+    DEFAULT_PATTERN, SMALL_BUSINESS_PATTERN, WEAK_SOURCES, find_email, site_email_evidence,
     verify_published_address,
 )
 from sellbird.integrations.linkedin import LinkedInAutomation
@@ -90,6 +90,10 @@ MAX_SITE_PAGES = 6
 # inbox pages, the check that a second domain is theirs — shares this cap.
 MAX_SITE_FETCHES = 10
 FALLBACK_SITE_PATHS = ("/about", "/about-us", "/team", "/our-team", "/contact", "/contact-us")
+# When those pages publish nobody's own address, up to this many more of the
+# site's own pages (press, privacy, imprint, careers) are read, only to learn
+# the email format. Their own request budget, on top of MAX_SITE_FETCHES.
+EVIDENCE_PAGES = 3
 # Named decision makers taken from one company per visit, likeliest first.
 MAX_CONTACTS_PER_COMPANY = 2
 # With no evidence of a company's email format, guess first@ only when
@@ -1692,9 +1696,58 @@ Respond ONLY with the JSON array."""
             for addr in people_mod.emails_on_page(html):
                 if addr not in addresses:
                     addresses.append(addr)
+        if found and not await self._has_email_evidence(domain, addresses, found):
+            for _, html in await self._read_evidence_pages(site):
+                for addr in people_mod.emails_on_page(html):
+                    if addr not in addresses:
+                        addresses.append(addr)
         site["addresses"] = addresses
         await self._learn_email_evidence(domain, addresses, found)
         return found
+
+    async def _has_email_evidence(self, domain: str, addresses: list[str], found: list[dict]) -> bool:
+        """Does anything already say how this company formats addresses: a
+        named person's address on the pages read, or a pattern learned from
+        evidence earlier (Hunter, a confirmed address)?"""
+        key = self._host(domain)
+        named = [(p["first_name"], p["last_name"]) for p in found]
+        known, pattern, _ = site_email_evidence(addresses, named, key)
+        if known or pattern:
+            return True
+        try:
+            cached = await self.state.get_email_pattern(key)
+        except Exception:
+            cached = None
+        return bool(cached and cached.get("pattern")
+                    and (cached.get("source") or "") not in WEAK_SOURCES)
+
+    async def _read_evidence_pages(self, site: dict) -> list[tuple[str, str]]:
+        """The site's own press, privacy, imprint and careers pages (at most
+        EVIDENCE_PAGES), read only for the addresses they publish. Kept out
+        of site["pages"], so nobody named on them becomes a prospect."""
+        if site.get("evidence_pages") is not None:
+            return site["evidence_pages"]
+        site["evidence_pages"] = []
+        key = self._host(site.get("base") or "")
+        if not key or self.challenged(key):
+            return []
+        norm = people_mod._norm_url
+        for url in people_mod.evidence_links(site["pages"], limit=EVIDENCE_PAGES,
+                                             skip=site["tried"]):
+            site["tried"].add(norm(url))
+            resp = await self._fetch(url, timeout=SCRAPE_TIMEOUT, retries=1)
+            if resp is None:
+                if self.challenged(key):
+                    break
+                continue
+            final = str(getattr(resp, "url", "") or url)
+            if self._host(final) != key:
+                continue
+            site["evidence_pages"].append((final, getattr(resp, "text", "") or ""))
+        if site["evidence_pages"]:
+            logger.debug(f"Scout: read {len(site['evidence_pages'])} more page(s) on {key} "
+                         "for its email format")
+        return site["evidence_pages"]
 
     async def _learn_email_evidence(self, domain: str, addresses: list[str], found: list[dict]):
         """Published addresses → the domain's pattern (and the exact address of

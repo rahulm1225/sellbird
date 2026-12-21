@@ -936,6 +936,65 @@ def menu_links(html: str, page_url: str, limit: int = 5) -> list[str]:
     return [url for *_, url in scored[:limit]]
 
 
+# Pages that often publish a named person's own address even when the team
+# page doesn't: press contacts, a privacy notice's data-protection contact,
+# a German imprint, a careers page's hiring manager. Read only to learn the
+# company's email format; nobody on them becomes a prospect.
+_EVIDENCE_WEIGHTS = (
+    (3, r"press|media|newsroom|press-?releases?|press-?kit|media-?kit|"
+        r"privacy|privacy-?policy|privacy-?notice|gdpr|data-?protection|"
+        r"imprint|impressum|legal-?notice|mentions-?legales"),
+    (2, r"careers?|jobs|join-?us|work-?with-?us|investors?|partners?|"
+        r"partner-?program|support|help"),
+    (1, r"legal|terms|terms-?of-?(?:service|use)|news"),
+)
+_SKIP_EVIDENCE = re.compile(
+    r"(?i)\.(?:pdf|jpe?g|png|gif|webp|svg|zip|docx?|mp4|mp3)(?:$|\?)|/\d{4}/\d{2}/|"
+    r"/(?:tag|category|author|feed|wp-json|cart|checkout|login|account)/|[?&](?:replytocom|share)=")
+
+
+def evidence_links(pages: list[tuple[str, str]], limit: int = 3,
+                   skip: set[str] | None = None) -> list[str]:
+    """Links on the pages already read to the site's own press, privacy,
+    imprint and careers pages, likeliest to publish a personal address
+    first. Same site only; never a page already read or tried."""
+    if not pages:
+        return []
+    site = urlparse(pages[0][0]).netloc
+    seen = {_norm_url(u) for u, _ in pages} | set(skip or ())
+    scored = []
+    for page_url, html in pages:
+        for i, m in enumerate(re.finditer(
+                r'(?is)<a\b[^>]*?href\s*=\s*["\']([^"\'#][^"\']*)["\'][^>]*>(.*?)</a>',
+                _strip_code(html or ""))):
+            href = html_lib.unescape(m.group(1)).strip()
+            if href.lower().startswith(("mailto:", "tel:", "javascript:", "sms:")):
+                continue
+            url = urljoin(page_url, href).split("#")[0]
+            p = urlparse(url)
+            if p.scheme not in ("http", "https") or not _same_site(p.netloc, site):
+                continue
+            key = _norm_url(url)
+            if key in seen or _SKIP_EVIDENCE.search(url):
+                continue
+            segments = [re.sub(r"\.(?:html?|php|aspx?)$", "", seg)
+                        for seg in unquote(p.path).lower().split("/") if seg]
+            text = re.sub(r"\s+", " ", html_lib.unescape(re.sub(r"(?s)<[^>]+>", " ", m.group(2)))).strip().lower()
+            label = text if len(text.split()) <= 4 else ""
+            score = 0
+            for weight, pattern in _EVIDENCE_WEIGHTS:
+                whole = rf"^(?:our-|the-)?(?:{pattern})(?:-(?:us|page|center|centre|room))?$"
+                if any(re.search(whole, seg) for seg in segments[-2:]) \
+                        or re.search(rf"(?:^|[^a-z])(?:{pattern})(?:$|[^a-z])", label):
+                    score = max(score, weight)
+            if not score:
+                continue
+            seen.add(key)
+            scored.append((-score, len(p.path), i, url))
+    scored.sort()
+    return [url for *_, url in scored[:limit]]
+
+
 # ── addresses on a page ──────────────────────────────────────────────────
 
 # Bounded on both sides and anchored at the start of a run, so a page of

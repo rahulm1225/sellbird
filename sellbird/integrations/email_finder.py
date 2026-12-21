@@ -24,6 +24,7 @@ import logging
 import os
 import random
 import re
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -64,6 +65,13 @@ SMALL_BUSINESS_PATTERN = "{f}"
 # one look. "_after_hunter" marks a domain Hunter has already answered for.
 DEFAULT_SOURCES = ("default", "default_after_hunter")
 WEAK_SOURCES = DEFAULT_SOURCES + ("site_address_guess", "site_address_guess_after_hunter")
+# When a domain that answers honestly rejects a guessed address, the guess
+# was the wrong format, not the wrong person. These are tried next, most
+# common first, until one is confirmed; at most MAX_EXTRA_PATTERNS more
+# checks per person. A confirmed one is saved as the domain's pattern, so
+# colleagues there are right on the first try.
+RETRY_PATTERNS = ("{f}.{l}", "{f}", "{fi}{l}", "{f}{l}")
+MAX_EXTRA_PATTERNS = 3
 
 
 class HunterUnavailable(Exception):
@@ -98,8 +106,19 @@ def _clean_domain(domain: str) -> str:
     return domain
 
 
+# Letters with no decomposed form, written the way mail systems spell them.
+_TRANSLIT = str.maketrans({"ß": "ss", "æ": "ae", "œ": "oe", "ø": "o", "đ": "d", "ð": "d",
+                           "ł": "l", "þ": "th", "ı": "i", "ħ": "h"})
+
+
 def _clean_name_part(value: str) -> str:
-    return re.sub(r"[^a-z]", "", (value or "").lower())
+    """A name as it appears in an address: Shóna → shona, Zoë → zoe,
+    Łukasz → lukasz, Weiß → weiss. Accents become their plain letter
+    rather than vanishing (Shóna was shna@)."""
+    value = (value or "").lower().translate(_TRANSLIT)
+    value = "".join(ch for ch in unicodedata.normalize("NFKD", value)
+                    if not unicodedata.combining(ch))
+    return re.sub(r"[^a-z]", "", value)
 
 
 def build_email(pattern: str, first: str, last: str, domain: str) -> str:
@@ -761,6 +780,31 @@ def _belongs_to_someone_else(candidate, pattern, person, domain, other_people, k
     return False
 
 
+async def _retry_patterns(first_name, last_name, domain, tried, mx_type, env,
+                          other_people, known_emails) -> Optional[tuple[str, str, str]]:
+    """The first other common format the domain confirms for this person, as
+    (email, pattern, "verified"), or None. Stops at a catch-all or an
+    inconclusive answer: from there on no check can tell, and credits would
+    be spent for nothing."""
+    tries = 0
+    for alt in RETRY_PATTERNS:
+        if alt == tried or tries >= MAX_EXTRA_PATTERNS:
+            continue
+        email = build_email(alt, first_name, last_name, domain)
+        if not email or _belongs_to_someone_else(email, alt, (first_name, last_name), domain,
+                                                 other_people, known_emails):
+            continue
+        tries += 1
+        status, catch_all = await _verify_candidate(email, mx_type, env)
+        if status == "verified" and not catch_all:
+            logger.info(f"Email for {first_name} {last_name}@{domain}: {email} [verified] "
+                        f"(format {alt}, after {tried} was rejected)")
+            return email, alt, "verified"
+        if status != "invalid" or catch_all:
+            return None
+    return None
+
+
 # ── Top-level entry point ──
 
 async def find_email(
@@ -838,6 +882,21 @@ async def find_email(
             await state.save_email_pattern(domain, mx_type=mx_type, is_catch_all=1)
         except Exception:
             pass
+
+    published = any(email.strip().lower() == candidate for email, *_ in known_emails or [])
+    if status == "invalid" and not catch_all and source in WEAK_SOURCES and not published:
+        found = await _retry_patterns(first_name, last_name, domain, pattern, mx_type, env,
+                                      other_people, known_emails)
+        if found:
+            candidate, pattern, status = found
+            if state is not None:
+                try:
+                    await state.save_email_pattern(
+                        domain, pattern=pattern, source="verified_guess",
+                        confidence=0.85, mx_type=mx_type,
+                    )
+                except Exception as e:
+                    logger.debug(f"Pattern cache write failed for {domain}: {e}")
 
     if status is None:
         # Verification couldn't decide — an honest guess, never "verified".
