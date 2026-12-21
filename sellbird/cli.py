@@ -217,6 +217,23 @@ def cmd_dashboard(args):
         sys.exit(2)
 
 
+def cmd_up(args):
+    """Start the loop and the dashboard in the background, and copy the link."""
+    from sellbird import up
+
+    if not 1 <= args.port <= 65535:
+        print(f"  Invalid port: {args.port}. Must be 1-65535.")
+        sys.exit(2)
+    sys.exit(up.up(port=args.port))
+
+
+def cmd_down(args):
+    """Stop the loop and the dashboard."""
+    from sellbird import up
+
+    sys.exit(up.down())
+
+
 def cmd_status(args):
     """Show current pipeline status."""
     from sellbird.state import StateManager
@@ -1383,6 +1400,14 @@ def main():
     sub.add_argument("--url", action="store_true",
                      help="Print the unlock link (with its token) and exit")
     sub.set_defaults(func=cmd_dashboard)
+
+    # sellbird up / down
+    sub = subparsers.add_parser(
+        "up", help="Start Sellbird and the dashboard in the background; copy the dashboard link")
+    sub.add_argument("--port", type=int, default=5555, help="Dashboard port (default: 5555)")
+    sub.set_defaults(func=cmd_up)
+    sub = subparsers.add_parser("down", help="Stop Sellbird and the dashboard")
+    sub.set_defaults(func=cmd_down)
 
     # sellbird status
     sub = subparsers.add_parser("status", help="Show pipeline status")
