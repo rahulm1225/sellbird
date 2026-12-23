@@ -29,6 +29,13 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **Only real, matching job titles on a careers page count as open roles.**
+  Without a readable job board, Sellbird took any heading or link holding a
+  word like "apply", "hiring" or "sales", so "Apply Now" and "Our Hiring
+  Process" were recorded as roles, whatever `icp.hiring_signals` said. A
+  careers page now has to list a job title matching your roles; one that
+  lists none is recorded as such, which closes earlier roles.
+
 - **Accented names keep their letters in addresses.** Sellbird dropped every
   letter outside a-z, so Shóna McManus was guessed as shna.mcmanus@ and
   João as joo@. Accents now become their plain letter (shona, joao), and

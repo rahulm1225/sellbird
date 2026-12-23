@@ -19,6 +19,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from html import unescape
 from urllib.parse import quote, unquote
 
 import httpx
@@ -336,3 +337,63 @@ def matching_roles(postings: list[Posting], keywords: list[str]) -> list[Posting
     wanted = [w for w in ((_words(k) - _FILLER_WORDS) for k in keywords) if w]
     return [p for p in postings
             if any(w <= _words(_REPORTS_TO.sub("", p.title)) for w in wanted)]
+
+
+# ── roles listed on a company's own careers page ──
+#
+# A job board's feed holds only job titles. A web page also has menus, buttons
+# and headings, so here the text must read like a title as well as match.
+
+# "Apply for Backend Developer", "Now hiring: Backend Developer", "Job title: ..."
+_ROLE_LEAD_IN = re.compile(
+    r"^(?:apply\s+(?:now\s+)?(?:for|to)|(?:we(?:'|\u2019)?re\s+|we\s+are\s+|now\s+)?hiring|job\s+title|"
+    r"open\s+(?:role|position)|position|role|vacancy|wanted)\s*[:\-\u2013\u2014]?\s+(?:an?\s+|the\s+)?", re.I)
+# Words in a page's own copy or menus, never in the title of an open job.
+_NOT_A_ROLE = re.compile(
+    r"\b(?:jobs|careers|salary|salaries|services|solutions|software for|resumes?|cvs?|courses?|"
+    r"interview|how|why|what|who|our|your|you|we|hire|find|learn|contact|login|log in|faqs?)\b", re.I)
+# A keyword ending in one of these names a department ("customer support"), so
+# alone it could be a menu link: the text must name a job as well.
+_DEPARTMENTS = frozenset("""
+support service success sales marketing engineering operations development design
+entry hr finance accounting recruiting recruitment administration it product data
+""".split())
+_JOB_NOUN = re.compile(
+    r"\b(?:agent|representative|rep|specialist|associate|assistant|advisor|adviser|manager|lead|leader|"
+    r"director|head|vp|chief|officer|engineer|developer|designer|analyst|consultant|coordinator|"
+    r"executive|administrator|technician|supervisor|clerk|architect|intern|recruiter|accountant|"
+    r"expert|professional|operator|partner|president)\b", re.I)
+MAX_ROLE_WORDS = 12
+
+
+def open_role(text: str, keywords: list[str]) -> str:
+    """``text`` from a careers page as a job title when it's an open role
+    matching ``keywords``, else ""."""
+    title = re.sub(r"\s+", " ", unescape(text or "")).strip(" \t\n|\u00b7\u2022-\u2013\u2014:")
+    title = _ROLE_LEAD_IN.sub("", title).strip()
+    if not title or len(title) > 100 or len(title.split()) > MAX_ROLE_WORDS:
+        return ""
+    if title.endswith(("?", "!", ".")) or _NOT_A_ROLE.search(title):
+        return ""
+    has_job_noun = bool(_JOB_NOUN.search(title))
+    usable = [k for k in keywords if k.split()
+              and (has_job_noun or k.split()[-1].lower() not in _DEPARTMENTS)]
+    return title if matching_roles([Posting(title=title)], usable) else ""
+
+
+# A heading, link or list item's text, allowing inline markup inside it.
+_LISTED = re.compile(
+    r"(?is)<(h[1-6]|a|li)\b[^>]*>((?:[^<]|</?(?:span|strong|b|em|i|u)\b[^>]*>){1,400})</\1\s*>")
+
+
+def page_roles(html: str, keywords: list[str], limit: int = 3) -> list[str]:
+    """Open roles matching ``keywords`` in a careers page's headings, links
+    and list items. ``html`` has its scripts and styles removed already."""
+    roles: list[str] = []
+    for m in _LISTED.finditer(html or ""):
+        role = open_role(re.sub(r"<[^>]+>", " ", m.group(2)), keywords)
+        if role and role.lower() not in {r.lower() for r in roles}:
+            roles.append(role)
+            if len(roles) >= limit:
+                break
+    return roles

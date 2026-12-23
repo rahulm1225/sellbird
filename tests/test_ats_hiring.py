@@ -16,8 +16,8 @@ import pytest
 import pytest_asyncio
 
 from sellbird.collectors.ats import (
-    MAX_FEED_BYTES, Board, detect_board, feed_url, matching_roles, parse_feed,
-    read_board, role_keywords,
+    MAX_FEED_BYTES, Board, detect_board, feed_url, matching_roles, open_role,
+    page_roles, parse_feed, read_board, role_keywords,
 )
 from sellbird.collectors.discover import (
     Business, DiscoveryProvider, DiscoveryQuery, PRESETS, _observations, build_queries, is_junk,
@@ -341,7 +341,8 @@ async def test_a_dead_board_falls_back_to_reading_the_careers_page():
     careers = ("<html>" + "y" * 600 + '<a href="https://jobs.lever.co/acme">Roles</a>'
                "<h3>Sales Manager</h3></html>")
     c = _collector({"HIRING_ROLE", "OPEN_ROLES"},
-                   {"https://acme.com": HOME, "https://acme.com/careers": careers}, {})
+                   {"https://acme.com": HOME, "https://acme.com/careers": careers}, {},
+                   keywords=("sales manager",))
     obs = await c.profile_company("c1", "acme.com")
     assert [(o["signal_code"], o["value_text"]) for o in obs] == [("HIRING_ROLE", "Sales Manager")]
 
@@ -632,3 +633,72 @@ def test_the_hiring_preset_excludes_other_ats_hosts():
     [q] = build_queries(_config(hiring=("SDR",)), preset="hiring")
     for site in ("smartrecruiters.com", "jobvite.com", "icims.com", "bamboohr.com", "myworkdayjobs.com"):
         assert f"-site:{site}" in q.term
+
+
+# ── roles on a company's own careers page ──
+
+ROLES = ["backend developer", "backend engineer", "software engineer", "customer support",
+         "customer service representative", "virtual assistant"]
+
+
+@pytest.mark.parametrize("text, title", [
+    ("Senior Back-End Developer", "Senior Back-End Developer"),
+    ("Apply for Backend Engineer", "Backend Engineer"),
+    ("Now hiring: Virtual Assistant", "Virtual Assistant"),
+    ("Software Engineer, Product &amp; Platform", "Software Engineer, Product & Platform"),
+    ("Customer Support Specialist", "Customer Support Specialist"),
+    ("Customer Service Representative (Remote)", "Customer Service Representative (Remote)"),
+])
+def test_a_job_title_on_a_page_is_an_open_role(text, title):
+    assert open_role(text, ROLES) == title
+
+
+@pytest.mark.parametrize("text", [
+    "Apply Now", "Apply Today", "Apply Here", "Our Hiring Process", "Hiring FAQs", "Is Acme hiring?",
+    "Roles we&#39;d like to fill.", "Sales &amp; Marketing", "Sales Hub", "Partner &amp; Manager Login",
+    "Customer Support", "Contact Customer Support", "Customer Support Software",
+    "Virtual Assistant Services", "Backend Developer Jobs", "Hire a Backend Developer",
+    "Apply for Garden Designer", "Boat Engine Technician", "",
+    "Working with the backend developer and the software engineer on every release we plan to ship",
+])
+def test_menus_headings_and_other_jobs_are_not_open_roles(text):
+    assert open_role(text, ROLES) == ""
+
+
+def test_page_roles_reads_titles_inside_inline_markup_once_each():
+    html = ("<a href='/apply'>Apply Now</a><a href='/j/1'><h3><span>Backend</span> Engineer</h3><p>Remote</p></a>"
+            "<li><strong>Virtual Assistant</strong></li><h3>Virtual Assistant</h3>")
+    assert [" ".join(r.split()) for r in page_roles(html, ROLES)] == ["Backend Engineer", "Virtual Assistant"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body, expected", [
+    ("<h2>Our Hiring Process</h2><a href='/a'>Apply Now</a><h3>Backend Developer</h3>", [("Backend Developer", None)]),
+    ("<h2>Our Hiring Process</h2><a href='/a'>Apply Now</a>", [("", 0)]),
+])
+async def test_profile_records_only_matching_roles_from_a_careers_page(body, expected):
+    careers = "<html>" + "y" * 600 + body + "</html>"
+    c = _collector({"HIRING_ROLE"}, {"https://acme.com": HOME, "https://acme.com/careers": careers}, {},
+                   keywords=ROLES)
+    obs = await c.profile_company("c1", "acme.com")
+    assert [(o["value_text"] or "", o["value_num"]) for o in obs] == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_board_with_no_roles_on_the_page_records_nothing():
+    careers = "<html>" + "y" * 600 + '<a href="https://jobs.lever.co/acme">Roles</a></html>'
+    c = _collector({"HIRING_ROLE"}, {"https://acme.com": HOME, "https://acme.com/careers": careers}, {})
+    assert await c.profile_company("c1", "acme.com") == []
+
+
+@pytest.mark.asyncio
+async def test_scout_ignores_menu_links_on_a_careers_page():
+    from types import SimpleNamespace
+    from sellbird.agents.scout import Scout
+    scout = Scout.__new__(Scout)
+    scout.config = SimpleNamespace(icp=SimpleNamespace(hiring_signals=ROLES, titles=[]))
+
+    async def fetch(url, **kwargs):
+        return SimpleNamespace(text="<a>Customer Support</a><h3>Senior Backend Engineer</h3>")
+    scout._fetch = fetch
+    assert await scout._scrape_hiring_signals("acme.com") == ["Senior Backend Engineer"]
