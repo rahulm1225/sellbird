@@ -282,6 +282,15 @@ def test_keyword_variants_multiply_terms_by_cities():
     ])
 
 
+def test_a_variants_businesses_belong_to_its_industry():
+    config = load_config()
+    config.icp.industries = ["roofing contractor", "roofer"]
+    config.icp.geography = ["Denver, CO"]
+    config.icp.keyword_variants = {"roofing contractor": ["roofer", "roof repair"]}
+    assert {q.term: q.industry or q.term for q in D.build_queries(config)} == {
+        "roofing contractor": "roofing contractor", "roofer": "roofer", "roof repair": "roofing contractor"}
+
+
 def test_without_variants_each_industry_is_its_own_search():
     config = load_config()
     config.icp.industries = ["roofing contractor"]

@@ -83,7 +83,12 @@ class ICPConfig(BaseModel):
     #   "roofing contractor": ["roofer", "roof repair"]
     # Each variant runs in every city alongside the industry itself, so the
     # estimate grows with it. Empty → each industry is its own one search.
+    # Scout's regular searches run them too, before the plain industry ones.
     keyword_variants: dict[str, list[str]] = {}
+    # Cities Scout's regular searches also cover, for the industries that
+    # have keyword_variants (every industry in every city would use up a
+    # search plan). `geography` still says which countries are in area.
+    search_cities: list[str] = []
 
 
 class WarmupConfig(BaseModel):

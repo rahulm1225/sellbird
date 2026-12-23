@@ -9,6 +9,10 @@ minor versions can still change behaviour.
 
 ### Added
 
+- **Scout's regular searches use your search phrases, and cities.** They
+  searched each industry label in each country and ignored
+  `icp.keyword_variants`. Now the phrases run first, and the new
+  `icp.search_cities` adds city searches for the industries that have them.
 - **A rejected address guess tries the next common format.** Sellbird checked
   one guess (first.last@) per person and gave up when the domain said no,
   though the domain was only saying the format was wrong. Now, where nothing
@@ -29,6 +33,9 @@ minor versions can still change behaviour.
 
 ### Fixed
 
+- **A company is filed under the industry it was searched for.** Scout's
+  regular searches filed every new company under the first `icp.industries`
+  entry, and `sellbird discover` used a search phrase as the industry.
 - **Only real, matching job titles on a careers page count as open roles.**
   Without a readable job board, Sellbird took any heading or link holding a
   word like "apply", "hiring" or "sales", so "Apply Now" and "Our Hiring
