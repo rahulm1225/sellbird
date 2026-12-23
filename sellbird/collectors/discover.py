@@ -1713,6 +1713,9 @@ def build_queries(config, cities: list[str] | None = None,
         variants = getattr(icp, "keyword_variants", {}) or {}
         terms = list(dict.fromkeys(
             v.strip() for t in terms for v in [t, *variants.get(t, [])] if v.strip()))
+        # A business found by a variant belongs to the industry it stands for.
+        industry_of = {v.strip(): t for t in reversed(list(icp.industries))
+                       for v in variants.get(t, []) if v.strip() and v.strip() not in icp.industries}
         places = cities if cities is not None else list(icp.geography) or [""]
     coords = getattr(icp, "geo_coordinates", {}) or {}
 

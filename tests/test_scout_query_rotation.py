@@ -138,3 +138,54 @@ async def test_a_damaged_log_starts_the_rotation_over():
     scout.state.settings[scout_mod.QUERY_LOG_KEY] = "not json"
     await cycle(scout)
     assert scout.searched[0] == (scout._build_company_search_queries()[0], 1)
+
+
+# ── search phrases and cities ──
+
+def focused(**icp):
+    scout = make_scout()
+    scout.config.icp.keyword_variants = {"Staffing & Recruitment": ["IT recruiter", "tech staffing agency"]}
+    for key, value in icp.items():
+        setattr(scout.config.icp, key, value)
+    return scout
+
+
+def test_phrases_run_first_in_every_country_and_city():
+    scout = focused(search_cities=["Denver", "Leeds"])
+    queries = scout._build_company_search_queries()
+    focus = ["Staffing Recruitment Denver", "Staffing Recruitment Leeds"] + [
+        f"{v} {p}" for v in ("IT recruiter", "tech staffing agency") for p in ("Denver", "Leeds", *GEOS)]
+    assert sorted(queries[:len(focus)]) == sorted(focus)
+    assert "Manufacturing Denver" not in queries          # no phrases of its own
+    assert queries[len(focus):] == make_scout()._build_company_search_queries()
+
+
+def test_cities_without_phrases_add_no_searches():
+    scout = make_scout()
+    scout.config.icp.search_cities = ["Denver"]
+    assert scout._build_company_search_queries() == make_scout()._build_company_search_queries()
+
+
+def test_every_search_knows_its_industry():
+    scout = focused(search_cities=["Denver"])
+    known = scout._query_industries()
+    assert set(known) == set(scout._build_company_search_queries() + scout._build_directory_queries())
+    assert known["IT recruiter Denver"] == "Staffing & Recruitment"
+    assert known["top Software IT Services SaaS companies United States"] == "Software / IT Services & SaaS"
+
+
+@pytest.mark.asyncio
+async def test_a_found_company_gets_the_industry_that_was_searched():
+    scout = focused(search_cities=["Denver"])
+
+    async def unknown(domain):
+        return False
+
+    async def page(domain):
+        return {"name": "Acme"}
+    scout.state.company_exists = unknown
+    scout._scrape_company_info = page
+    scout._is_candidate_domain = lambda domain: True
+    scout._queries_this_cycle = 0
+    found = await scout._find_companies_via_search()
+    assert found and {c["industry"] for c in found} == {"Staffing & Recruitment"}

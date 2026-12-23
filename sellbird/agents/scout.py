@@ -1004,7 +1004,7 @@ class Scout:
                 domain=domain,
                 website=company.get("website", f"https://{domain}"),
                 description=company.get("description", ""),
-                industry=company.get("industry", default_industry),
+                industry=company.get("industry") or default_industry,
                 source=company.get("source", "web_search"),
                 source_url=company.get("source_url", ""),
             )
@@ -1024,7 +1024,7 @@ class Scout:
                 company_id=company_id,
                 domain=domain,
                 company_name=company.get("name") or self._domain_to_name(domain),
-                industry=company.get("industry", default_industry),
+                industry=company.get("industry") or default_industry,
                 signal_note=signal_note,
                 source="company_website",
             )
@@ -1053,6 +1053,7 @@ class Scout:
     async def _find_companies_via_search(self) -> list[dict]:
         """Find ICP-matching companies via web search."""
         companies = []
+        industry_of = self._query_industries()
 
         for query, page in await self._due_queries(self._build_company_search_queries()):
             if self._queries_this_cycle >= MAX_QUERIES_PER_CYCLE:
@@ -1075,6 +1076,7 @@ class Scout:
                 info["domain"] = domain
                 info["source"] = "web_search"
                 info["source_url"] = url
+                info["industry"] = info.get("industry") or industry_of.get(query, "")
                 if not info.get("name"):
                     info["name"] = self._domain_to_name(domain)
 
@@ -1096,6 +1098,7 @@ class Scout:
         if not industries:
             return []
 
+        industry_of = self._query_industries()
         for query, page in await self._due_queries(self._build_directory_queries()):
             if self._queries_this_cycle >= MAX_QUERIES_PER_CYCLE:
                 break
@@ -1116,6 +1119,7 @@ class Scout:
                     info["domain"] = domain
                     info["source"] = "directory"
                     info["source_url"] = url
+                    info["industry"] = info.get("industry") or industry_of.get(query, "")
                     if not info.get("name"):
                         info["name"] = self._domain_to_name(domain)
 
@@ -1247,8 +1251,43 @@ class Scout:
             lambda i, g: " ".join(p for p in (i, "companies", f"in {g}" if g else "", size) if p),
             lambda i, g: " ".join(p for p in ("top", i, "companies", g) if p),
         ]
-        queries = [t(i, g) for t in templates for i, g in self._icp_pairs() if i or g]
+        queries = list(self._focus_queries())
+        queries += [t(i, g) for t in templates for i, g in self._icp_pairs() if i or g]
         return list(dict.fromkeys(q.strip() for q in queries if q.strip()))
+
+    def _focus_queries(self) -> dict[str, str]:
+        """{query: industry} for the industries with ``icp.keyword_variants``:
+        each phrase in each country and each of ``icp.search_cities``, and the
+        industry itself in each city. City by city, so one cycle's searches
+        don't all ask for the same place."""
+        icp = self.config.icp
+        variants = getattr(icp, "keyword_variants", None) or {}
+        cities = list(getattr(icp, "search_cities", None) or [])
+        queries: dict[str, str] = {}
+        for industry in icp.industries or []:
+            phrases = [v for v in variants.get(industry) or [] if v.strip()]
+            if not phrases:
+                continue
+            places = [(c, [industry, *phrases]) for c in cities]
+            places += [(g, phrases) for g in icp.geography or []]
+            for n in range(len(phrases) + 1):
+                for place, terms in places:
+                    if n < len(terms):
+                        query = f"{self._query_terms(terms[n])} {self._query_terms(place)}".strip()
+                        queries.setdefault(query, industry)
+        return queries
+
+    def _query_industries(self) -> dict[str, str]:
+        """{query: the icp.industries entry it looks for}, for every search in
+        the rotation: a company it finds belongs to that industry."""
+        labels = {self._query_terms(i): i for i in self.config.icp.industries or []}
+        found = dict(self._focus_queries())
+        for query in self._build_company_search_queries() + self._build_directory_queries():
+            if query not in found:
+                match = max((t for t in labels if t and t in query), key=len, default="")
+                if match:
+                    found[query] = labels[match]
+        return found
 
     def _build_directory_queries(self) -> list[str]:
         """Directory searches for every industry (G2, Clutch, list pages)."""
