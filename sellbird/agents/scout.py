@@ -2258,7 +2258,8 @@ Respond ONLY with the JSON array."""
             except Exception:
                 elements = []
             for el in elements[:400]:
-                text = re.sub(r"\s+", " ", el.get_text()).strip()
+                # A space between the parts: a job link holds its title, team and place.
+                text = re.sub(r"\s+", " ", el.get_text(" ")).strip()
                 if not (4 <= len(text) <= 80):
                     continue
                 text = open_role(text, keywords)
