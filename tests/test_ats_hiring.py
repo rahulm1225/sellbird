@@ -647,6 +647,7 @@ ROLES = ["backend developer", "backend engineer", "software engineer", "customer
     ("Now hiring: Virtual Assistant", "Virtual Assistant"),
     ("Software Engineer, Product &amp; Platform", "Software Engineer, Product & Platform"),
     ("Customer Support Specialist", "Customer Support Specialist"),
+    ("Junior / Middle Software Engineers", "Junior / Middle Software Engineers"),
     ("Customer Service Representative (Remote)", "Customer Service Representative (Remote)"),
 ])
 def test_a_job_title_on_a_page_is_an_open_role(text, title):
@@ -702,3 +703,16 @@ async def test_scout_ignores_menu_links_on_a_careers_page():
         return SimpleNamespace(text="<a>Customer Support</a><h3>Senior Backend Engineer</h3>")
     scout._fetch = fetch
     assert await scout._scrape_hiring_signals("acme.com") == ["Senior Backend Engineer"]
+
+
+@pytest.mark.asyncio
+async def test_scout_reads_a_job_link_whose_title_team_and_place_are_separate_elements():
+    from types import SimpleNamespace
+    from sellbird.agents.scout import Scout
+    scout = Scout.__new__(Scout)
+    scout.config = SimpleNamespace(icp=SimpleNamespace(hiring_signals=ROLES, titles=[]))
+
+    async def fetch(url, **kwargs):
+        return SimpleNamespace(text="<a><div>Backend Developer</div><div>Platform</div><div>Remote</div></a>")
+    scout._fetch = fetch
+    assert await scout._scrape_hiring_signals("acme.com") == ["Backend Developer Platform Remote"]

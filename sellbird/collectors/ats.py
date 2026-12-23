@@ -363,6 +363,7 @@ _JOB_NOUN = re.compile(
     r"director|head|vp|chief|officer|engineer|developer|designer|analyst|consultant|coordinator|"
     r"executive|administrator|technician|supervisor|clerk|architect|intern|recruiter|accountant|"
     r"expert|professional|operator|partner|president)\b", re.I)
+_PLURAL_JOB = re.compile(r"\b(" + _JOB_NOUN.pattern[5:-3] + r")s\b", re.I)
 MAX_ROLE_WORDS = 12
 
 
@@ -375,10 +376,12 @@ def open_role(text: str, keywords: list[str]) -> str:
         return ""
     if title.endswith(("?", "!", ".")) or _NOT_A_ROLE.search(title):
         return ""
-    has_job_noun = bool(_JOB_NOUN.search(title))
+    # "Backend Developers" is the same opening as "Backend Developer".
+    singular = _PLURAL_JOB.sub(r"\1", title)
+    has_job_noun = bool(_JOB_NOUN.search(singular))
     usable = [k for k in keywords if k.split()
               and (has_job_noun or k.split()[-1].lower() not in _DEPARTMENTS)]
-    return title if matching_roles([Posting(title=title)], usable) else ""
+    return title if matching_roles([Posting(title=singular)], usable) else ""
 
 
 # A heading, link or list item's text, allowing inline markup inside it.
